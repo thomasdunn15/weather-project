@@ -98,8 +98,28 @@ Hours are funding hours T (the published rate's funding_time), counted from T0 =
   quoting 4–9bp wide and applied to BTC at ~1.3bp futures / 0.1bp spot. A depth-dependent mark
   (e.g. an impact mid) would break it. State this beside any SPOT-OK result.
 
+## P1 candle pipeline (pinned 2026-09-16 23:10 UTC, before the interim closes; no-change clause applies)
+- **Inputs:** Coinbase public `market/products/{id}/candles`, ONE_MINUTE, for `BIP-20DEC30-CDE`
+  and `BTC-USD`, 2026-06-02 19:00 → 2026-09-01 01:00 UTC (24h recursion warm-up before
+  06-03 20:00, plus one alignment hour each side).
+- **Price field:** candle `close` on both legs. **Staleness:** a minute with no candle is
+  forward-filled from the last close for ≤5 minutes; beyond that the minute is invalid (either leg).
+- **Premium:** (fut_close − spot_close)/spot_close per valid minute; hour valid with ≥45 valid
+  minutes in the governing fit's alignment window.
+- **Model:** the governing run's SPOT fit (k, w, d, variant, alignment), recursion from
+  06-02 20:00, an invalid hour carries state and still accrues the carried r̂; r̂ rounded to 1e-6.
+- **Spans:** as pinned above. CDE_span = mean hourly r̂ × 8760. A span with >10% invalid
+  hours is INCONCLUSIVE.
+- **Validation band:** the IDENTICAL candle pipeline, on each Step 0 sample product's future
+  and its -USD spot, over the governing run's test hours (24h candle warm-up before test start),
+  scored against published rates. Per-product bias = mean(r̂_candle − r_published); pooled mean
+  bias, product-block bootstrap (2,000) 95% CI × 8760 → band [lo, hi] in %/yr.
+  BTC's own candle reconstruction vs its published rates over those hours: REPORTED.
+- **Correction:** true CDE_span ∈ [CDE_span − hi, CDE_span − lo].
+
 ## P1 outcome rule (if it runs)
 Validation error band = 95% product-bootstrap CI of the test-period mean error (bias), from the
 same candle-style inputs used for history (never the live index). PASS if the pass condition
-holds at the band's unfavourable edge; FAIL if it fails at the favourable edge; else INCONCLUSIVE.
+holds at the band's unfavourable edge (every span at CDE_span − lo); FAIL if it fails at the
+favourable edge (every span at CDE_span − hi); else INCONCLUSIVE.
 Dollar ceiling even on PASS: ~$100–300/yr, and it needs two new derivatives accounts.
