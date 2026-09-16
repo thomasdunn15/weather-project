@@ -197,7 +197,12 @@ Both only widen or harden; nothing real has been seen.
   only ≤10bp-spread quote-mid minutes on sparse alts, while P1 uses last-trade candles on dense BTC.
 - **Inputs:** retried GETs, candle pages cached on disk, near-full-page check with up to 3 refetches
   for BTC-USD/BIP (remaining short pages reported), and a sha256 of the Jun–Aug pages so provisional
-  and final P1 use byte-identical inputs. A premium >5% aborts (contract-multiplier guard, both files).
+  and final P1 use byte-identical inputs. Contract-multiplier guard: in P1 a single >5% minute is invalid and a MEDIAN premium >5%
+  aborts (critic: a per-minute abort would kill the run on one stale close); Step 0 keeps a per-minute
+  abort (premiums there come only from ≤10bp books).
+- **Expectation (defender, before any result):** a single-product prediction interval from as few
+  as 5 products, widened by BTC's own bias, will be wide — PASS may be close to unreachable and
+  INCONCLUSIVE the likeliest P1 outcome. Conservative; INCONCLUSIVE routes to forward windows.
 - **Stated beside any verdict:** candle-vs-published bias measured on September test hours is
   assumed stationary across Jun–Aug (incl. the W34 rally). Untestable here.
 - Self-test is a cross-file round trip (Step 0 load/build/ema/predict vs P1 reconstruct), both

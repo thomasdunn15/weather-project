@@ -104,13 +104,14 @@ def ffill(closes, start, end):
 def reconstruct(fut, spot, start, end, fit):
     """{T: rhat} for funding hours T in [start, end). Invalid hour carries state and accrues the carried rhat."""
     k, w, d, variant, align = fit["k"], fit["w"], fit["d"], fit["variant"], fit["align"]
-    rhat, invalid, e = {}, set(), None
+    rhat, invalid, e, seen = {}, set(), None, []
     T = start
     while T < end:
         s = T - timedelta(hours=1) if align == "before" else T
-        prem = [(fut[m] - spot[m]) / spot[m] for m in (s + timedelta(minutes=i) for i in range(60))
-                if fut.get(m) is not None and spot.get(m) is not None]
-        assert all(abs(x) < 0.05 for x in prem), "premium >5%: contract multiplier? (e.g. 1000x SHIB/PEPE)"
+        raw = [(fut[m] - spot[m]) / spot[m] for m in (s + timedelta(minutes=i) for i in range(60))
+               if fut.get(m) is not None and spot.get(m) is not None]
+        seen += raw
+        prem = [x for x in raw if abs(x) < 0.05]  # a single >5% minute (stale close in a fast move) is invalid
         if len(prem) >= MIN_MINUTES:
             p = float(np.mean(prem))
             e = p if e is None else (1 - w) * p + w * e
@@ -118,6 +119,8 @@ def reconstruct(fut, spot, start, end, fit):
             invalid.add(T)
         rhat[T] = float(predict(np.array(k * e), d, variant)) if e is not None else 0.0
         T += timedelta(hours=1)
+    # A contract multiplier (1000x SHIB/PEPE) is a PERSISTENT ~999 premium, not a spike: abort on the median.
+    assert not seen or float(np.median(np.abs(seen))) < 0.05, "median premium >5%: contract multiplier?"
     return rhat, invalid
 
 
@@ -270,6 +273,16 @@ def selftest():
     assert verdict({"Jun": None, "Jul": -5, "Aug": 1, "JunAug": -2}, [0, 0]) == "INCONCLUSIVE"
     assert verdict({"Jun": -3, "Jul": -5, "Aug": 1, "JunAug": -2}, None) == "INCONCLUSIVE"
     assert effective_band([-0.1, 0.1], 0.4) == [-0.1, 0.4] and effective_band([-0.1, 0.1], None) is None
+    # multiplier guard: one spike is an invalid minute, a persistent 1000x premium aborts
+    one, fl = utc(2026, 1, 1, 1), {}
+    spike = {one - timedelta(minutes=60 - i): (1.2 if i == 30 else 1.0) for i in range(60)}
+    r, inv = reconstruct(spike, {m: 1.0 for m in spike}, one, one + timedelta(hours=1), {"k": 1 / 720, "w": 0.25, "d": TICK, "variant": "hard", "align": "before"})
+    assert one not in inv
+    try:
+        reconstruct({m: 1000.0 for m in spike}, {m: 1.0 for m in spike}, one, one + timedelta(hours=1), {"k": 1 / 720, "w": 0.25, "d": TICK, "variant": "hard", "align": "before"})
+        raise SystemExit("multiplier guard did not fire")
+    except AssertionError:
+        pass
     spans = {"Jun": -0.7, "Jul": -3.6, "Aug": 5.3, "JunAug": 0.3}
     assert verdict(spans, [0.1, 0.15]) == "PASS" and verdict(spans, effective_band([0.1, 0.15], -0.3)) != "PASS"
     # prediction band: wider than the between-product spread / sqrt(n); None below MIN_BAND_PRODUCTS
