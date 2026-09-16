@@ -88,6 +88,16 @@ Hours are funding hours T (the published rate's funding_time), counted from T0 =
   confirmation (they share evidence), never two.
 - **No-change clause extends to P1:** the candle pipeline below is pinned before the interim closes.
 
+## Power result v1 (2026-09-16 ~23:20 UTC) — the pipeline FAILS its own false-positive gate
+    P(SPOT-OK) of 40      spot  spot_eq_index  index  index_dz  null
+    24h (12/12)            40        27           0       0        7
+    48h (24/24)            40        25           0       0        8
+`null` exceeds 2/40 at both sizes. **Per the gate above, this pipeline cannot license P1 at
+either size.** No real data has been fit. Likely mechanism: when neither reference drives the
+rate, both fitted models collapse toward ~0 predictions, the RMSE ratio sits near 1 (CI ≤ 1.10),
+and "beats r̂=0" is a strict point comparison that noise passes by chance. A revised rule must be
+pre-registered and re-tested on FRESH seeds before the interim closes, or P1 is off.
+
 ## Fit-plan notes (REPORTED, not gated — added before any fit)
 - Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
   (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test

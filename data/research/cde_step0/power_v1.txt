@@ -1,0 +1,12 @@
+24h spot           P(SPOT-OK)=40/40  {'SPOT-OK': 40}
+24h spot_eq_index  P(SPOT-OK)=27/40  {'SPOT-OK': 27, 'INCONCLUSIVE': 13}
+24h index          P(SPOT-OK)=0/40  {'INDEX-WINS': 40, 'SPOT-OK': 0}
+24h index_dz       P(SPOT-OK)=0/40  {'INDEX-WINS': 40, 'SPOT-OK': 0}
+24h null           P(SPOT-OK)=7/40  {'FORMULA-WRONG': 25, 'INCONCLUSIVE': 8, 'SPOT-OK': 7}
+48h spot           P(SPOT-OK)=40/40  {'SPOT-OK': 40}
+48h spot_eq_index  P(SPOT-OK)=25/40  {'SPOT-OK': 25, 'INCONCLUSIVE': 15}
+48h index          P(SPOT-OK)=0/40  {'INDEX-WINS': 40, 'SPOT-OK': 0}
+48h index_dz       P(SPOT-OK)=0/40  {'INDEX-WINS': 40, 'SPOT-OK': 0}
+48h null           P(SPOT-OK)=8/40  {'FORMULA-WRONG': 26, 'SPOT-OK': 8, 'INCONCLUSIVE': 6}
+
+[exited with code 0]
