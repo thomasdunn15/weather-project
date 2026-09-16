@@ -12,6 +12,11 @@ Fixed after two debate rounds (critic tdunn-95, defender tdunn-4a), adjudicated 
    Jun–Aug (Kalshi 6.76%/yr over 268 windows).
    **Pass condition on CDE BTC funding:** CDE_JunAug ≤ **+0.51%/yr** AND ≥2 of
    {Jun ≤ −0.59, Jul ≤ −3.51, Aug ≤ +5.50} (%/yr). Current CDE BTC print: 1 tick = +0.876%/yr.
+   **Spans must match exactly** (amendment, critic, before any fit): Kalshi's June starts
+   06-03 20:00 UTC, so CDE_Jun = 06-03 20:00 → 07-01 00:00, CDE_Jul = 07-01 → 08-01,
+   CDE_Aug = 08-01 → 09-01, CDE_JunAug = 06-03 20:00 → 09-01 00:00 — the same spans as the
+   Kalshi windows they are subtracted from. Since the current print already exceeds +0.51,
+   a PASS requires CDE BTC funding to have been mostly zero or negative through the summer.
 3. P1 (historical reconstruction) runs only if Step 0 returns SPOT-OK. Otherwise the gate is
    explicitly redefined on forward rolling windows of recorded CDE data.
 
