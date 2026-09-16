@@ -56,6 +56,19 @@ carry-forward are REPORTED, not gated (one-step persistence's mean error telesco
 products; BTC's CDE print is near-flat, so applying them to BTC assumes one rulebook for all
 CDE perp-style futures.
 
+## Two runs on the one data stream (amendment 2026-09-16 23:00 UTC, user request, before any fit)
+Hours are funding hours T (the published rate's funding_time), counted from T0 = 2026-09-16 20:00 UTC.
+- **24h INTERIM:** T in [T0, T0+24h). Train = first 12 hours, test = next 12. Same model, nulls,
+  bootstrap and outcome rule; minimum **75** valid test product-hours. The 12/12 split is
+  confounded by time of day (sessions differ) — stated beside the result.
+- **48h PRIMARY:** T in [T0, T0+48h), train 24 / test 24, min 150 — unchanged. **The primary governs.**
+- The interim's train and test both lie inside the primary's TRAIN half, so the primary's test
+  hours are untouched by the interim look. Grid search is exhaustive — no warm start from the
+  interim fit. **No change to model, grid, filters or rule after the interim is seen.**
+- If the interim is SPOT-OK, P1 may be computed early and reported as **PROVISIONAL**; it
+  becomes final only if the primary is also SPOT-OK, and is withdrawn if the primary disagrees.
+  Any other interim outcome: wait for the primary. Neither run stops the other.
+
 ## Fit-plan notes (REPORTED, not gated — added before any fit)
 - Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
   (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test
