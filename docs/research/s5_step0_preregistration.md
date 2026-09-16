@@ -143,6 +143,17 @@ lower bound > 0 (i.e. one-sided 97.5%) for (RMSE_zero − RMSE_spot) AND for
 - The generators validate the decision RULE on idealised data; they do not validate that CDE's
   real formula resembles the modelled family.
 
+## Reading the real result (defender; recorded before the interim fit — labels only, no rule change)
+- The generators' index is contemporaneous (spot × (1 + basis), independent AR(1)). The **live CDE
+  index LAGS spot** (defender's BTC sample: spot moved ~$65 vs index ~$9; spot−index converged
+  +10.0 → +0.2bp in 32s). A lagging index makes the basis trend-correlated, which the generators
+  cannot produce, and it can make the index model fit spuriously well. This errs conservative
+  (P1 wrongly not run, never wrongly licensed).
+- **So: a real INDEX-WINS is recorded as "P1 not licensed", NOT as evidence that CDE's formula is
+  index-referenced.** A real SPOT-OK is well supported by the power table.
+- Live basis ~10bp (critic: +9.82bp, range 3.4–15.6), and live BTC fut−spot within ~±2bp, is closer
+  to the separated generators than to `spot_eq_index`, so INCONCLUSIVE-from-closeness is less likely.
+
 ## Fit-plan notes (REPORTED, not gated — added before any fit)
 - Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
   (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test
