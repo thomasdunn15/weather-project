@@ -1,0 +1,12 @@
+{"rule": "v2", "hours": 24, "kind": "null", "seeds": [1100, 1299], "outcomes": {"FORMULA-WRONG": 121, "INCONCLUSIVE": 79}}
+{"rule": "v2", "hours": 24, "kind": "index", "seeds": [1100, 1299], "outcomes": {"INDEX-WINS": 200}}
+{"rule": "v2", "hours": 24, "kind": "null_level", "seeds": [1100, 1299], "outcomes": {"FORMULA-WRONG": 75, "INCONCLUSIVE": 125}}
+{"rule": "v2", "hours": 24, "kind": "index_dz", "seeds": [1100, 1299], "outcomes": {"INDEX-WINS": 200}}
+{"rule": "v2", "hours": 24, "kind": "spot", "seeds": [1100, 1139], "outcomes": {"SPOT-OK": 40}}
+{"rule": "v2", "hours": 24, "kind": "spot_eq_index", "seeds": [1100, 1139], "outcomes": {"INCONCLUSIVE": 20, "SPOT-OK": 20}}
+{"rule": "v2", "hours": 48, "kind": "null", "seeds": [1100, 1299], "outcomes": {"FORMULA-WRONG": 139, "INCONCLUSIVE": 61}}
+{"rule": "v2", "hours": 48, "kind": "index", "seeds": [1100, 1299], "outcomes": {"INDEX-WINS": 200}}
+{"rule": "v2", "hours": 48, "kind": "null_level", "seeds": [1100, 1299], "outcomes": {"INCONCLUSIVE": 97, "FORMULA-WRONG": 103}}
+{"rule": "v2", "hours": 48, "kind": "index_dz", "seeds": [1100, 1299], "outcomes": {"INDEX-WINS": 200}}
+{"rule": "v2", "hours": 48, "kind": "spot", "seeds": [1100, 1139], "outcomes": {"SPOT-OK": 40}}
+{"rule": "v2", "hours": 48, "kind": "spot_eq_index", "seeds": [1100, 1139], "outcomes": {"INCONCLUSIVE": 11, "SPOT-OK": 29}}

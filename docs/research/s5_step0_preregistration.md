@@ -125,6 +125,24 @@ lower bound > 0 (i.e. one-sided 97.5%) for (RMSE_zero − RMSE_spot) AND for
 - Defender's discrimination note for ≤10/200: P(pass | true FP 5%) = 0.583, 8% = 0.069,
   10% = 0.008 — a pass is strong evidence against ≥8%, weak against exactly 5%.
 
+## Power result v2 (2026-09-17 ~00:00 UTC, fresh seeds) — PASSES at both sizes
+    outcomes                     24h (12/12)                     48h (24/24)
+    index      (gate, 200)   SPOT-OK 0 | INDEX-WINS 200       SPOT-OK 0 | INDEX-WINS 200
+    index_dz   (gate, 200)   SPOT-OK 0 | INDEX-WINS 200       SPOT-OK 0 | INDEX-WINS 200
+    null       (gate, 200)   SPOT-OK 0 | F-WRONG 121 INC 79   SPOT-OK 0 | F-WRONG 139 INC 61
+    null_level (gate, 200)   SPOT-OK 0 | F-WRONG 75 INC 125   SPOT-OK 0 | F-WRONG 103 INC 97
+    spot       (floor, 40)   SPOT-OK 40                        SPOT-OK 40
+    spot_eq_index (rep, 40)  SPOT-OK 20 | INC 20               SPOT-OK 29 | INC 11
+- Every gated generator 0/200 SPOT-OK → one-sided 95% Clopper-Pearson upper bound **1.49%** (gate ≤10/200).
+- Power 40/40 at both sizes (one-sided 95% lower bound 92.8%; floor 32/40). P(INDEX-WINS | spot) = 0,
+  P(INCONCLUSIVE | spot) = 0. No false INDEX-WINS under `null_level` (critic's intercept concern).
+- **Both sizes may license P1** under the committed rules (interim → PROVISIONAL only).
+- **Known limitation (reported, no change — v2 is final):** when index ≈ spot, v2 returns
+  INCONCLUSIVE 50% (24h) / 28% (48h) — P1 is then not run even though spot would serve. If the
+  real CDE index tracks Coinbase spot closely, INCONCLUSIVE is a live possibility.
+- The generators validate the decision RULE on idealised data; they do not validate that CDE's
+  real formula resembles the modelled family.
+
 ## Fit-plan notes (REPORTED, not gated — added before any fit)
 - Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
   (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test
