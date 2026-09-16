@@ -3,7 +3,7 @@
     uv run python scripts/analysis/cde_funding_step0_fit.py fit 24   # interim  (after ~09-17 20:05 UTC)
     uv run python scripts/analysis/cde_funding_step0_fit.py fit 48   # primary  (after ~09-18 20:05 UTC)
     uv run python scripts/analysis/cde_funding_step0_fit.py selftest # synthetic: spot->SPOT-OK, index->INDEX-WINS
-    uv run python scripts/analysis/cde_funding_step0_fit.py power 40 # P(outcome) per generator at 12/12 and 24/24
+    uv run python scripts/analysis/cde_funding_step0_fit.py power 48 null 1100 200  # outcome matrix, one generator/size
 
 Model per ref: E_h = (1-w)*P_h + w*E_{h-1} (E starts at the first valid P; an invalid hour carries
 state), r~ = k*E, rhat = round_1e-6(deadzone_d(r~)). k, w, d, deadzone variant and hour alignment
@@ -141,70 +141,84 @@ def fit_ref(prods, ref, half):
     return best
 
 
-def roll6(err_by_prod_hours):
-    """Mean over 6-hour windows (>=4 scored hours) of |mean(pred) - mean(actual)|."""
-    out = []
-    for hrs in err_by_prod_hours.values():  # {i: (pred, actual)}
-        if not hrs:
-            continue
-        for s in range(min(hrs), max(hrs) - 4):
-            win = [hrs[i] for i in range(s, s + 6) if i in hrs]
-            if len(win) >= 4:
-                out.append(abs(np.mean([p for p, _ in win]) - np.mean([a for _, a in win])))
-    return float(np.mean(out)) if out else float("nan")
+def roll6(hrs):
+    """(sum, count) over 6-hour windows (>=4 scored hours) of |mean(pred) - mean(actual)|; hrs = {i: (pred, actual)}."""
+    tot, cnt = 0.0, 0
+    for s in range(min(hrs), max(hrs) - 4) if hrs else ():
+        win = [hrs[i] for i in range(s, s + 6) if i in hrs]
+        if len(win) >= 4:
+            tot += abs(np.mean([p for p, _ in win]) - np.mean([a for _, a in win]))
+            cnt += 1
+    return tot, cnt
 
 
 def evaluate(prods, hours, seed=0):
+    """Rule v2: SPOT-OK / INDEX-WINS need a SIGNIFICANT win over both nulls (paired product-block
+    bootstrap, two-sided 95% CI lower bound > 0), plus the RMSE-ratio condition."""
     half = hours // 2
     names = list(prods)
-    res = {"n_products": len(names)}
-    per_prod_sse, test_count = {}, 0
+    P = len(names)
+    res = {"n_products": P, "rule": "v2"}
+    parts, test_count = {}, 0   # parts[ref][metric] = per-product array
     for ref in ("spot", "index"):
         f = fit_ref(prods, ref, half)
         res[ref] = f
         if f is None:
             return {**res, "outcome": "INCONCLUSIVE", "why": "no scorable hours"}
-        _, (E, r, pidx) = split_arrays(prods, ref, f["align"], f["w"], half)
+        (_, rtr, ptr), (E, r, pidx) = split_arrays(prods, ref, f["align"], f["w"], half)
         pred = predict(f["k"] * E, f["d"], f["variant"])
-        f["test_rmse"] = float(np.sqrt(((pred - r) ** 2).mean())) if len(r) else float("nan")
-        per_prod_sse[ref] = np.array([[((pred - r)[pidx == n] ** 2).sum(), (pidx == n).sum()] for n in range(len(names))])
         test_count = len(r)
-        # rolling-6h mean error: model vs per-product train-mean constant
-        (_, rtr, ptr), _ = split_arrays(prods, ref, f["align"], f["w"], half)
-        hrs_model, hrs_const = defaultdict(dict), defaultdict(dict)
-        tmean = {n: float(rtr[ptr == n].mean()) if (ptr == n).any() else 0.0 for n in range(len(names))}
+        tmean = {n: float(rtr[ptr == n].mean()) if (ptr == n).any() else 0.0 for n in range(P)}
         test_i = [row["i"] for rows in prods.values() for row, e in zip(rows, ema(rows, ref, f["align"], f["w"]))
                   if row["scored"] and e is not None and row["i"] >= half]
-        for (p, a, n, i) in zip(pred, r, pidx, test_i):
-            hrs_model[n][i] = (p, a)
-            hrs_const[n][i] = (tmean[n], a)
-        f["roll6_model"], f["roll6_trainmean"] = roll6(hrs_model), roll6(hrs_const)
-        f["zero_rmse"] = float(np.sqrt((r ** 2).mean())) if len(r) else float("nan")
-        f["beats_nulls"] = bool(f["test_rmse"] < f["zero_rmse"] and f["roll6_model"] < f["roll6_trainmean"])
+        hm, hc = defaultdict(dict), defaultdict(dict)
+        for p_, a, n, i in zip(pred, r, pidx, test_i):
+            hm[n][i], hc[n][i] = (p_, a), (tmean[n], a)
+        rm = [roll6(hm[n]) for n in range(P)]
+        rc = [roll6(hc[n]) for n in range(P)]
+        parts[ref] = {
+            "sse": np.array([((pred - r)[pidx == n] ** 2).sum() for n in range(P)]),
+            "sse0": np.array([(r[pidx == n] ** 2).sum() for n in range(P)]),
+            "n": np.array([(pidx == n).sum() for n in range(P)], dtype=float),
+            "rm": np.array([x[0] for x in rm]), "rc": np.array([x[0] for x in rc]),
+            "wn": np.array([x[1] for x in rm], dtype=float),
+        }
         if ref == "spot":  # reported only: persistence (published r_{h-1})
-            prev = {(n, i): a for p, a, n, i in zip(pred, r, pidx, test_i)}
-            pe = [(a - prev[(n, i - 1)]) ** 2 for p, a, n, i in zip(pred, r, pidx, test_i) if (n, i - 1) in prev]
+            prev = {(n, i): a for a, n, i in zip(r, pidx, test_i)}
+            pe = [(a - prev[(n, i - 1)]) ** 2 for a, n, i in zip(r, pidx, test_i) if (n, i - 1) in prev]
             res["persistence_rmse_reported"] = float(np.sqrt(np.mean(pe))) if pe else float("nan")
     res["test_product_hours"] = test_count
 
-    def ratio(idx):
-        s, x = per_prod_sse["spot"][idx].sum(0), per_prod_sse["index"][idx].sum(0)
-        return math.sqrt(s[0] / s[1]) / math.sqrt(x[0] / x[1]) if s[1] and x[1] and x[0] > 0 else float("inf")
+    def metrics(idx):
+        """idx: (B, P) product resample -> dict of (B,) arrays; every metric on the SAME resample."""
+        out = {}
+        for ref, d in parts.items():
+            n = d["n"][idx].sum(-1)
+            wn = d["wn"][idx].sum(-1)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                out[ref + "_rmse"] = np.sqrt(d["sse"][idx].sum(-1) / n)
+                out[ref + "_d_zero"] = np.sqrt(d["sse0"][idx].sum(-1) / n) - out[ref + "_rmse"]
+                out[ref + "_d_const"] = (d["rc"][idx].sum(-1) - d["rm"][idx].sum(-1)) / wn
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out["ratio"] = out["spot_rmse"] / out["index_rmse"]
+        return out
 
-    rng = np.random.default_rng(seed)
-    allp = np.arange(len(names))
-    boots = [ratio(rng.choice(allp, len(allp))) for _ in range(BOOT)]
-    res["ratio"] = ratio(allp)
-    res["ratio_ci95"] = [float(q) for q in np.quantile(boots, [0.025, 0.975], method="nearest")]
-    res["loo_ratio_reported"] = {names[n]: ratio(np.delete(allp, n)) for n in allp}
-    sp, ix = res["spot"], res["index"]
+    point = {k: float(v) for k, v in metrics(np.arange(P)[None, :]).items() for v in [v[0]]}
+    boot = metrics(np.random.default_rng(seed).integers(0, P, size=(BOOT, P)))
+    ci = {k: [float(q) for q in np.nanquantile(np.where(np.isfinite(v), v, np.inf), [0.025, 0.975], method="nearest")]
+          for k, v in boot.items()}
+    res.update(point=point, ci95=ci, ratio=point["ratio"], ratio_ci95=ci["ratio"])
+    for ref in ("spot", "index"):
+        res[ref]["test_rmse"] = point[ref + "_rmse"]
+        res[ref]["sig_beats_nulls"] = bool(ci[ref + "_d_zero"][0] > 0 and ci[ref + "_d_const"][0] > 0)
+    res["loo_ratio_reported"] = {names[n]: float(metrics(np.delete(np.arange(P), n)[None, :])["ratio"][0]) for n in range(P)}
     if test_count < MIN_TEST.get(hours, 150):
         res["outcome"] = "INCONCLUSIVE"
-    elif not (sp["test_rmse"] < sp["zero_rmse"] or ix["test_rmse"] < ix["zero_rmse"]):
+    elif not (point["spot_d_zero"] > 0 or point["index_d_zero"] > 0):
         res["outcome"] = "FORMULA-WRONG"
-    elif sp["beats_nulls"] and res["ratio_ci95"][1] <= 1.10:
+    elif res["spot"]["sig_beats_nulls"] and ci["ratio"][1] <= 1.10:
         res["outcome"] = "SPOT-OK"
-    elif ix["beats_nulls"] and res["ratio_ci95"][0] > 1.10:
+    elif res["index"]["sig_beats_nulls"] and ci["ratio"][0] > 1.10:
         res["outcome"] = "INDEX-WINS"
     else:
         res["outcome"] = "INCONCLUSIVE"
@@ -227,6 +241,7 @@ GENERATORS = {
     "index":         ("index", 1 / 720, 1 * TICK, 1.5e-4, 8e-4),   # spot-based bias ~1pp/yr: must NOT be SPOT-OK
     "index_dz":      ("index", 1 / 360, 3 * TICK, 1.5e-4, 8e-4),   # index + wider dead zone: must NOT be SPOT-OK
     "null":          (None,    0.0,     1 * TICK, 1.5e-4, 8e-4),   # rate unrelated to either: must NOT be SPOT-OK
+    "null_level":    ("level", 0.0,     1 * TICK, 1.5e-4, 8e-4),   # null + per-product rate level (REPORTED: false INDEX-WINS?)
 }
 
 
@@ -235,6 +250,7 @@ def synth(path, kind, t0, hours=48, n=14, seed=1):
     ref, k, d, b_sd, b_mean = GENERATORS[kind]
     rng = np.random.default_rng(seed)
     w = 0.25
+    levels = rng.normal(0, 3 * TICK, n) if ref == "level" else np.zeros(n)
     with open(path, "w") as f:
         state = [dict(spot=100.0, prem=0.0, basis=0.0, e=None, rate=0.0, latent=0.0, acc=[]) for _ in range(n)]
         for m in range(-120, (hours + 1) * 60):
@@ -245,12 +261,12 @@ def synth(path, kind, t0, hours=48, n=14, seed=1):
                 st["prem"] = 0.97 * st["prem"] + rng.normal(0, 5e-4)      # futures premium, ~20bp sd
                 st["basis"] = 0.97 * st["basis"] + rng.normal(0, b_sd)    # index - spot, around b_mean
                 index = st["spot"] * (1 + b_mean + st["basis"])
-                refp = st["spot"] if ref in ("spot", None) else index
+                refp = index if ref == "index" else st["spot"]
                 fut = refp * (1 + st["prem"])
                 if ts.minute == 0 and st["acc"]:  # publish from the previous hour's premiums (T-60..T-1)
-                    if ref is None:
+                    if ref in (None, "level"):
                         st["latent"] = 0.8 * st["latent"] + rng.normal(0, 1.5 * TICK)
-                        x = st["latent"]
+                        x = st["latent"] + levels[j]
                     else:
                         P = float(np.mean(st["acc"][-60:]))
                         st["e"] = P if st["e"] is None else (1 - w) * P + w * st["e"]
@@ -278,30 +294,26 @@ def selftest():
     print("selftest OK")
 
 
-def power(seeds):
-    """P(outcome) per generator at interim (24h, 12/12) and primary (48h, 24/24) size."""
+def power(hours, kind, first_seed, n_seeds):
+    """Outcome matrix for one generator at one run size; appends a JSON line to power_v2.jsonl."""
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    table = {}
+    counts = defaultdict(int)
     with tempfile.TemporaryDirectory() as tmp:
-        for hours in (24, 48):
-            for kind in GENERATORS:
-                counts = defaultdict(int)
-                for seed in range(seeds):
-                    p = Path(tmp) / "g.jsonl"
-                    synth(p, kind, t0, hours=hours, seed=1000 + seed)
-                    counts[run(p, t0, hours)["outcome"]] += 1
-                table[f"{hours}h/{kind}"] = dict(counts)
-                print(f"{hours}h {kind:14s} P(SPOT-OK)={counts['SPOT-OK']}/{seeds}  {dict(counts)}", flush=True)
-    return table
+        p = Path(tmp) / "g.jsonl"
+        for seed in range(first_seed, first_seed + n_seeds):
+            synth(p, kind, t0, hours=hours, seed=seed)
+            counts[run(p, t0, hours)["outcome"]] += 1
+    row = {"rule": "v2", "hours": hours, "kind": kind, "seeds": [first_seed, first_seed + n_seeds - 1], "outcomes": dict(counts)}
+    with open(DATA / "power_v2.jsonl", "a") as f:
+        f.write(json.dumps(row) + "\n")
+    print(json.dumps(row), flush=True)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["selftest"]:
         selftest()
-    elif len(sys.argv) == 3 and sys.argv[1] == "power":
-        out = DATA / "power.json"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(power(int(sys.argv[2])), indent=2))
+    elif len(sys.argv) == 6 and sys.argv[1] == "power":  # power HOURS KIND FIRST_SEED N_SEEDS
+        power(int(sys.argv[2]), sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
     elif len(sys.argv) == 3 and sys.argv[1] == "fit" and sys.argv[2] in ("24", "48"):
         hours = int(sys.argv[2])
         res = run(DATA / "samples.jsonl", T0, hours)

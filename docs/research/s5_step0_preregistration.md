@@ -98,6 +98,25 @@ rate, both fitted models collapse toward ~0 predictions, the RMSE ratio sits nea
 and "beats r̂=0" is a strict point comparison that noise passes by chance. A revised rule must be
 pre-registered and re-tested on FRESH seeds before the interim closes, or P1 is off.
 
+## Rule v2 (2026-09-16 ~23:45 UTC; critic + defender; committed BEFORE any v2 power run)
+**Change (the only one):** SPOT-OK requires the spot model to beat BOTH nulls SIGNIFICANTLY —
+paired product-block bootstrap (2,000; every metric on the same resample), two-sided 95% CI
+lower bound > 0 (i.e. one-sided 97.5%) for (RMSE_zero − RMSE_spot) AND for
+(roll6_trainmean − roll6_spot) — plus RMSE-ratio CI upper ≤ 1.10. INDEX-WINS is symmetric
+(ratio CI lower > 1.10). FORMULA-WRONG and INCONCLUSIVE unchanged. v1 is superseded.
+**Guards:**
+- **v2 is the LAST iteration.** If v2 fails its power test at a size, that size cannot license
+  P1; if it fails at 48h, P1 is OFF. No v3. Generators are frozen as committed here.
+- **Fresh seeds, n fixed now:** `index`, `index_dz`, `null` (gated) and `null_level` (reported)
+  at seeds **1100–1299 (200)**; `spot`, `spot_eq_index` at **1100–1139 (40)**. Both sizes. No
+  adding seeds after seeing results.
+- **FP gate at a size:** P(SPOT-OK) **≤ 10/200** under EACH of `index`, `index_dz`, `null` (same
+  5% rate as the old ≤2/40, better resolved). Clopper-Pearson one-sided 95% upper bound REPORTED.
+- **Power floor at a size:** P(SPOT-OK | `spot`) **≥ 32/40**, else UNDERPOWERED (same consequence).
+- **Reported, not gated:** full outcome matrix per generator, incl. P(INDEX-WINS | spot),
+  P(INCONCLUSIVE | spot), and `null_level` (null with per-product rate levels ~3 ticks sd — can the
+  index's +8bp basis act as an intercept and produce a false INDEX-WINS kill?).
+
 ## Fit-plan notes (REPORTED, not gated — added before any fit)
 - Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
   (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test
