@@ -56,6 +56,16 @@ carry-forward are REPORTED, not gated (one-step persistence's mean error telesco
 products; BTC's CDE print is near-flat, so applying them to BTC assumes one rulebook for all
 CDE perp-style futures.
 
+## Fit-plan notes (REPORTED, not gated — added before any fit)
+- Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
+  (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test
+  product-hours at 48h vs the 150 minimum. ONDO/NEAR/LTC/ENA sit near the cap and will shed hours.
+- Report leave-one-product-out RMSE ratios; flag any single product (e.g. PAXG, a gold token)
+  that flips the outcome on its own.
+- Transfer to BTC is an ASSUMPTION the data cannot resolve: the formula is identified on alts
+  quoting 4–9bp wide and applied to BTC at ~1.3bp futures / 0.1bp spot. A depth-dependent mark
+  (e.g. an impact mid) would break it. State this beside any SPOT-OK result.
+
 ## P1 outcome rule (if it runs)
 Validation error band = 95% product-bootstrap CI of the test-period mean error (bias), from the
 same candle-style inputs used for history (never the live index). PASS if the pass condition
