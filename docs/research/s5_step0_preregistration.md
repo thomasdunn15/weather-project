@@ -117,6 +117,14 @@ lower bound > 0 (i.e. one-sided 97.5%) for (RMSE_zero − RMSE_spot) AND for
   P(INCONCLUSIVE | spot), and `null_level` (null with per-product rate levels ~3 ticks sd — can the
   index's +8bp basis act as an intercept and produce a false INDEX-WINS kill?).
 
+## Rule v2 addendum (critic; recorded while runs execute, BEFORE any v2 result is opened)
+- **`null_level` also GATES (tightening only):** P(SPOT-OK | `null_level`) ≤ 10/200 at a size,
+  like `index`/`index_dz`/`null`. Exceeding it is a gate failure at that size.
+- **Reading the power floor:** UNDERPOWERED at 28–31/40 is recorded as "power unresolved at
+  n=40", not "low power" (P(UNDERPOWERED | true power 80%) = 40.7%). P1 stays off either way.
+- Defender's discrimination note for ≤10/200: P(pass | true FP 5%) = 0.583, 8% = 0.069,
+  10% = 0.008 — a pass is strong evidence against ≥8%, weak against exactly 5%.
+
 ## Fit-plan notes (REPORTED, not gated — added before any fit)
 - Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
   (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test
