@@ -69,6 +69,25 @@ Hours are funding hours T (the published rate's funding_time), counted from T0 =
   becomes final only if the primary is also SPOT-OK, and is withdrawn if the primary disagrees.
   Any other interim outcome: wait for the primary. Neither run stops the other.
 
+## Amendment 2 (2026-09-16 23:05 UTC, critic + defender, committed before the power results are seen)
+- **Eligibility on TRAIN hours only:** ≥2 distinct published rates among the train-half hours,
+  in both runs. Admitting a product because its test half moved would select on the outcome.
+- **False-positive gate on the pipeline.** Synthetic generators in `cde_funding_step0_fit.py`
+  (premium ~20bp sd, ~2bp quote noise, 6bp futures spread, EMA w=0.25, 1e-6 ticks):
+  `spot`, `spot_eq_index` (basis ≈ 0), `index` (index−spot basis ~6bp sd around +8bp, so a
+  spot-based reconstruction is biased ~1pp/yr), `index_dz` (same, dead zone 3 ticks), `null`
+  (rate unrelated to either). 40 seeds each, at 24h (12/12) and 48h (24/24).
+  **A run size may license P1 only if P(SPOT-OK) ≤ 2/40 under EACH of `index`, `index_dz`
+  and `null` at that size.** If the 24h size fails, the interim cannot license a provisional P1.
+  If the 48h size fails, Step 0 cannot license P1 at all, and the gate moves to forward windows.
+  P(SPOT-OK) under `spot` and `spot_eq_index` is reported as power.
+- **Provisional vs final P1:** the provisional P1 (from the interim fit, validated on interim test
+  hours) is **withdrawn unless the primary returns SPOT-OK**. Final P1 is **recomputed from the
+  primary fit** (validated on primary test hours); the provisional number is discarded either way,
+  and recorded as superseded if the verdicts differ. Interim + primary SPOT-OK counts as **one**
+  confirmation (they share evidence), never two.
+- **No-change clause extends to P1:** the candle pipeline below is pinned before the interim closes.
+
 ## Fit-plan notes (REPORTED, not gated — added before any fit)
 - Defender's live read (2026-09-16 ~20:00 UTC): 14 products pass moving + spot pair + ≤10bp
   (PAXG, ENA, BCH, AAVE, SUI, XLM, ZEC, ONDO, LINK, HYPE, NEAR, LTC, BNB, HBAR) → ≤336 test

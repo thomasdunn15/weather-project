@@ -3,6 +3,7 @@
     uv run python scripts/analysis/cde_funding_step0_fit.py fit 24   # interim  (after ~09-17 20:05 UTC)
     uv run python scripts/analysis/cde_funding_step0_fit.py fit 48   # primary  (after ~09-18 20:05 UTC)
     uv run python scripts/analysis/cde_funding_step0_fit.py selftest # synthetic: spot->SPOT-OK, index->INDEX-WINS
+    uv run python scripts/analysis/cde_funding_step0_fit.py power 40 # P(outcome) per generator at 12/12 and 24/24
 
 Model per ref: E_h = (1-w)*P_h + w*E_{h-1} (E starts at the first valid P; an invalid hour carries
 state), r~ = k*E, rhat = round_1e-6(deadzone_d(r~)). k, w, d, deadzone variant and hour alignment
@@ -83,8 +84,8 @@ def build(minutes, rates, t0, hours):
     prods = {}
     Ts = [t0 + timedelta(hours=i) for i in range(hours)]
     for pid in minutes:
-        if len({rates[pid][T] for T in Ts if T in rates[pid]}) < 2:
-            continue  # pre-registered: movers only
+        if len({rates[pid][T] for T in Ts[:hours // 2] if T in rates[pid]}) < 2:
+            continue  # movers only, judged on TRAIN hours (test-half movement would select on the outcome)
         rows = []
         for i, T in enumerate(Ts):
             pb, pa = hourly(minutes[pid], T, "before"), hourly(minutes[pid], T, "after")
@@ -194,7 +195,7 @@ def evaluate(prods, hours, seed=0):
     allp = np.arange(len(names))
     boots = [ratio(rng.choice(allp, len(allp))) for _ in range(BOOT)]
     res["ratio"] = ratio(allp)
-    res["ratio_ci95"] = [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))]
+    res["ratio_ci95"] = [float(q) for q in np.quantile(boots, [0.025, 0.975], method="nearest")]
     res["loo_ratio_reported"] = {names[n]: ratio(np.delete(allp, n)) for n in allp}
     sp, ix = res["spot"], res["index"]
     if test_count < MIN_TEST.get(hours, 150):
@@ -219,52 +220,88 @@ def run(path, t0, hours):
     return res
 
 
-def synth(path, ref, t0, hours=48, n=14, seed=1):
-    """Minute JSONL in the collector's schema; published rate follows the model on `ref`."""
+GENERATORS = {
+    # kind: (reference, k, d, basis innovation sd, basis mean)  -- premium ~20bp sd, rates ~2 ticks sd
+    "spot":          ("spot",  1 / 720, 1 * TICK, 1.5e-4, 8e-4),
+    "spot_eq_index": ("spot",  1 / 720, 1 * TICK, 2.0e-6, 0.0),   # index ~= spot: SPOT-OK is acceptable
+    "index":         ("index", 1 / 720, 1 * TICK, 1.5e-4, 8e-4),   # spot-based bias ~1pp/yr: must NOT be SPOT-OK
+    "index_dz":      ("index", 1 / 360, 3 * TICK, 1.5e-4, 8e-4),   # index + wider dead zone: must NOT be SPOT-OK
+    "null":          (None,    0.0,     1 * TICK, 1.5e-4, 8e-4),   # rate unrelated to either: must NOT be SPOT-OK
+}
+
+
+def synth(path, kind, t0, hours=48, n=14, seed=1):
+    """Minute JSONL in the collector's schema; the published rate follows `kind`."""
+    ref, k, d, b_sd, b_mean = GENERATORS[kind]
     rng = np.random.default_rng(seed)
-    k, w, d = 1 / 720, 0.25, 1 * TICK
+    w = 0.25
     with open(path, "w") as f:
-        state = [dict(spot=100.0, prem=0.0, basis=0.0, e=None, rate=0.0, acc=[]) for _ in range(n)]
+        state = [dict(spot=100.0, prem=0.0, basis=0.0, e=None, rate=0.0, latent=0.0, acc=[]) for _ in range(n)]
         for m in range(-120, (hours + 1) * 60):
             ts = t0 + timedelta(minutes=m)
             line = {"ts": ts.isoformat(), "fut": {}, "spot": {}}
             for j, st in enumerate(state):
                 st["spot"] *= math.exp(rng.normal(0, 3e-4))
-                st["prem"] = 0.97 * st["prem"] + rng.normal(0, 1.5e-4)    # futures premium, ~6bp sd
-                st["basis"] = 0.97 * st["basis"] + rng.normal(0, 1.0e-4)  # index - spot, ~4bp sd
-                index = st["spot"] * (1 + st["basis"])
-                refp = st["spot"] if ref == "spot" else index
+                st["prem"] = 0.97 * st["prem"] + rng.normal(0, 5e-4)      # futures premium, ~20bp sd
+                st["basis"] = 0.97 * st["basis"] + rng.normal(0, b_sd)    # index - spot, around b_mean
+                index = st["spot"] * (1 + b_mean + st["basis"])
+                refp = st["spot"] if ref in ("spot", None) else index
                 fut = refp * (1 + st["prem"])
                 if ts.minute == 0 and st["acc"]:  # publish from the previous hour's premiums (T-60..T-1)
-                    P = float(np.mean(st["acc"][-60:]))
-                    st["e"] = P if st["e"] is None else (1 - w) * P + w * st["e"]
-                    x = k * st["e"]
+                    if ref is None:
+                        st["latent"] = 0.8 * st["latent"] + rng.normal(0, 1.5 * TICK)
+                        x = st["latent"]
+                    else:
+                        P = float(np.mean(st["acc"][-60:]))
+                        st["e"] = P if st["e"] is None else (1 - w) * P + w * st["e"]
+                        x = k * st["e"]
                     st["rate"] = round((x if abs(x) >= d else 0.0) / TICK) * TICK
                 st["acc"].append((fut - refp) / refp)
+                fmid = fut * (1 + rng.normal(0, 2e-4))                    # quote noise ~2bp
                 ftime = ts.replace(minute=0)
                 root = f"R{j}"
-                line["fut"][f"{root}-CDE"] = [root, f"{fut * 0.99985:.6f}", f"{fut * 1.00015:.6f}", f"{index:.6f}",
+                line["fut"][f"{root}-CDE"] = [root, f"{fmid * 0.9997:.8f}", f"{fmid * 1.0003:.8f}", f"{index:.8f}",
                                               f"{st['rate']:.6f}", ftime.isoformat(), ts.isoformat()]
-                line["spot"][root] = [f"{st['spot'] * 0.99999:.6f}", f"{st['spot'] * 1.00001:.6f}"]
+                line["spot"][root] = [f"{st['spot'] * 0.99995:.8f}", f"{st['spot'] * 1.00005:.8f}"]
             f.write(json.dumps(line) + "\n")
 
 
 def selftest():
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
     with tempfile.TemporaryDirectory() as tmp:
-        for ref, want in (("spot", "SPOT-OK"), ("index", "INDEX-WINS")):
-            p = Path(tmp) / f"{ref}.jsonl"
-            synth(p, ref, t0)
+        for kind, want in (("spot", "SPOT-OK"), ("index", "INDEX-WINS")):
+            p = Path(tmp) / f"{kind}.jsonl"
+            synth(p, kind, t0)
             res = run(p, t0, 48)
-            print(ref, res["outcome"], f"ratio={res['ratio']:.2f} ci={res['ratio_ci95']}",
-                  {k: res[ref][k] for k in ("align", "k", "w", "d", "variant")})
+            print(kind, res["outcome"], f"ratio={res.get('ratio')} ci={res.get('ratio_ci95')}")
             assert res["outcome"] == want, res
     print("selftest OK")
+
+
+def power(seeds):
+    """P(outcome) per generator at interim (24h, 12/12) and primary (48h, 24/24) size."""
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    table = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for hours in (24, 48):
+            for kind in GENERATORS:
+                counts = defaultdict(int)
+                for seed in range(seeds):
+                    p = Path(tmp) / "g.jsonl"
+                    synth(p, kind, t0, hours=hours, seed=1000 + seed)
+                    counts[run(p, t0, hours)["outcome"]] += 1
+                table[f"{hours}h/{kind}"] = dict(counts)
+                print(f"{hours}h {kind:14s} P(SPOT-OK)={counts['SPOT-OK']}/{seeds}  {dict(counts)}", flush=True)
+    return table
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["selftest"]:
         selftest()
+    elif len(sys.argv) == 3 and sys.argv[1] == "power":
+        out = DATA / "power.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(power(int(sys.argv[2])), indent=2))
     elif len(sys.argv) == 3 and sys.argv[1] == "fit" and sys.argv[2] in ("24", "48"):
         hours = int(sys.argv[2])
         res = run(DATA / "samples.jsonl", T0, hours)
