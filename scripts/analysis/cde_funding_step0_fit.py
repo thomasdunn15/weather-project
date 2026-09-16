@@ -67,6 +67,7 @@ def load(path, t0, hours):
             sm, ssp = _mid(sb, sa)
             if fm and sm and idx and fsp <= SPREAD_CAP and ssp <= SPREAD_CAP:
                 minutes[pid][ts] = ((fm - sm) / sm, (fm - float(idx)) / float(idx))
+                assert all(abs(x) < 0.05 for x in minutes[pid][ts]), f"{pid}: premium >5% -- contract multiplier?"
     cells = max(1, len(root_of)) * hours * 60
     return minutes, rates, root_of, {k: v / cells for k, v in rec.items()}
 
@@ -158,7 +159,7 @@ def evaluate(prods, hours, seed=0):
     half = hours // 2
     names = list(prods)
     P = len(names)
-    res = {"n_products": P, "rule": "v2"}
+    res = {"n_products": P, "rule": "v2", "products": names}
     parts, test_count = {}, 0   # parts[ref][metric] = per-product array
     for ref in ("spot", "index"):
         f = fit_ref(prods, ref, half)

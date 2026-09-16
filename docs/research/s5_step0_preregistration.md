@@ -183,6 +183,26 @@ lower bound > 0 (i.e. one-sided 97.5%) for (RMSE_zero − RMSE_spot) AND for
   BTC's own candle reconstruction vs its published rates over those hours: REPORTED.
 - **Correction:** true CDE_span ∈ [CDE_span − hi, CDE_span − lo].
 
+## P1 amendment (code review, critic + defender; before any real candle is fetched)
+Both only widen or harden; nothing real has been seen.
+- **Band = prediction interval for ONE new product** (critic): pooled mean ± t(0.975, n−1) ·
+  sd_between · √(1 + 1/n), sd_between over per-product mean biases, %/yr. Replaces the
+  product-block CI of the pooled mean, which shrinks with n and ignores how far BTC can sit from
+  the alts, so it could produce a false PASS.
+- **Same invalid-hour rule for validation** (critic): a validation product with >10% invalid test
+  hours is excluded from the band. Fewer than **5** products left → band None → INCONCLUSIVE.
+- **BTC's own bias widens the band** (defender): effective band = [min(lo, b_BTC), max(hi, b_BTC)],
+  b_BTC = BTC's candle-vs-published mean bias over the same test hours (unavailable → INCONCLUSIVE).
+  If b_BTC lies outside the alt band, label "band does not transfer to BTC". Reason: the fit keeps
+  only ≤10bp-spread quote-mid minutes on sparse alts, while P1 uses last-trade candles on dense BTC.
+- **Inputs:** retried GETs, candle pages cached on disk, near-full-page check with up to 3 refetches
+  for BTC-USD/BIP (remaining short pages reported), and a sha256 of the Jun–Aug pages so provisional
+  and final P1 use byte-identical inputs. A premium >5% aborts (contract-multiplier guard, both files).
+- **Stated beside any verdict:** candle-vs-published bias measured on September test hours is
+  assumed stationary across Jun–Aug (incl. the W34 rally). Untestable here.
+- Self-test is a cross-file round trip (Step 0 load/build/ema/predict vs P1 reconstruct), both
+  alignments × both dead-zone variants, with gaps: 2,688 product-hours identical, 168 invalid hours.
+
 ## P1 outcome rule (if it runs)
 Validation error band = 95% product-bootstrap CI of the test-period mean error (bias), from the
 same candle-style inputs used for history (never the live index). PASS if the pass condition
