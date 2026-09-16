@@ -1,0 +1,58 @@
+# s5 perp-vs-perp — Step 0 pre-registration (2026-09-16)
+
+Fixed after two debate rounds (critic tdunn-95, defender tdunn-4a), adjudicated by tdunn-5c,
+**committed before any fit code exists**. Do not change thresholds after seeing data.
+
+## Decided
+1. **ETF structure FAILED.** Kalshi BTC funding, complete public history 06-03 20:00 → 09-16 12:00
+   (315 windows): 7.94%/yr < 9.28%. Monthly: Jun 5.66, Jul 2.74, Aug 11.75, Sep 14.66. Not
+   sustained even at the bare-2pp 7.78%.
+2. **Perp-vs-perp gate:** Kalshi − CDE ≥ **6.25%/yr** (capital 0.88× notional, margin earns
+   nothing; 3.39% only if venue terms *document* collateral yield). Window = complete months
+   Jun–Aug (Kalshi 6.76%/yr over 268 windows).
+   **Pass condition on CDE BTC funding:** CDE_JunAug ≤ **+0.51%/yr** AND ≥2 of
+   {Jun ≤ −0.59, Jul ≤ −3.51, Aug ≤ +5.50} (%/yr). Current CDE BTC print: 1 tick = +0.876%/yr.
+3. P1 (historical reconstruction) runs only if Step 0 returns SPOT-OK. Otherwise the gate is
+   explicitly redefined on forward rolling windows of recorded CDE data.
+
+## Step 0: is CDE's hourly funding reference spot or index, and what is the formula?
+**Data** — `scripts/analysis/cde_funding_step0.py collect` on weather-01 (tmux, no cron), started
+2026-09-16 19:53 UTC, 48h. Per minute, per hourly-funding CDE product, read back-to-back:
+product detail (index_price, funding_rate, funding_time), `product_book` top of book for the
+future, `product_book` for `<root>-USD` spot. Mark convention: mid of best bid/ask, both legs.
+
+**Sample** — products having BOTH references (excludes the 5 CDE* index products), with ≥2
+distinct published rates in the window. A minute is valid if both books are two-sided and each
+spread ≤ **10bp**. A product-hour needs ≥45 of 60 valid minutes.
+
+**Feature** — P_ref(h) = mean over the hour of (fut_mid − ref)/ref, ref ∈ {spot_mid, index}.
+Hour alignment (the hour before vs after funding_time) chosen on TRAIN only.
+
+**Model (per ref)** — unrounded state r̃_h = (1−w)·k·P_ref(h) + w·r̃_{h−1}; scored as
+r̂_h = round_1e-6(deadzone_d(r̃_h)). k, w, d fit on the first 24h (min hourly RMSE); recursion
+state carried from train into test. Scored on the last 24h.
+
+**Nulls** — r̂ = 0 on hourly RMSE;
+per-product train-mean constant on rolling-6h mean abs error. Persistence and start-of-day
+carry-forward are REPORTED, not gated (one-step persistence's mean error telescopes to
+(r_0 − r_24)/24, unbeatable by construction).
+
+**Outcomes**
+- **DATA-FAILURE** — two-sided books recorded on <80% of minutes on either leg → fix, rerun, unscored.
+- **FORMULA-WRONG** — neither model beats r̂=0 on test hourly RMSE → P1 dead.
+- **SPOT-OK → P1 GO** — spot model beats both nulls AND the product-block bootstrap (2,000
+  reps) 95% CI upper bound of RMSE_spot/RMSE_index ≤ 1.10.
+- **INDEX-WINS → P1 dead** — index model beats both nulls AND CI lower bound of
+  RMSE_spot/RMSE_index > 1.10.
+- **INCONCLUSIVE → P1 not run** — anything else, or <150 valid test product-hours. If short on
+  count at 48h, extend once to 96h with the same half/half split.
+
+**Transfer assumption (stated):** the reference and formula are identified pooled across
+products; BTC's CDE print is near-flat, so applying them to BTC assumes one rulebook for all
+CDE perp-style futures.
+
+## P1 outcome rule (if it runs)
+Validation error band = 95% product-bootstrap CI of the test-period mean error (bias), from the
+same candle-style inputs used for history (never the live index). PASS if the pass condition
+holds at the band's unfavourable edge; FAIL if it fails at the favourable edge; else INCONCLUSIVE.
+Dollar ceiling even on PASS: ~$100–300/yr, and it needs two new derivatives accounts.
