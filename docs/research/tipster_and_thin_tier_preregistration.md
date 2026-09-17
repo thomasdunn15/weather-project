@@ -142,3 +142,14 @@ so not the "calibration bias detected" branch.)
 favourite-longshot bias. Pooled ITF + WTA Challenger singles look close to calibrated at pre-match quotes.
 **Per-series (REPORTED only, one of three splits, not a finding):** ITF men β̂ 1.025, ITF women 1.029,
 WTA Challenger 1.361 (smallest series, ~450 fit-half legs). A hypothesis for forward data at most.
+
+### Reading refinements (defender, after the result)
+- **Qualified reading:** the fit half argues against a tradeable FLB, *except possibly on the tightest-quoted
+  (≈2¢) 80–90¢ favourites*, where breakeven β ≈ 1.09–1.10 lies inside the CI [0.976, 1.105]. Any edge there
+  would be near zero net of costs.
+- **WTA Challenger subgroup (REPORTED):** β̂ 1.361, event-cluster 95% CI **[1.026, 1.758]** (509 fit-half legs,
+  259 events), about five times wider than pooled. It is the largest of three subgroup estimates, so it is
+  biased upward, and with three subgroups a multiplicity-adjusted interval very likely includes 1. **Hypothesis only.**
+  The sole legitimate follow-up is a FRESH pre-registered forward test on new WTA Challenger data (this sample
+  generated the hypothesis), preceded by a volume/capacity check — the series has only 1,072 settled markets
+  in its whole history.
