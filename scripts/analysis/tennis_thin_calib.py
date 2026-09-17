@@ -2,6 +2,7 @@
 
     uv run python scripts/analysis/tennis_thin_calib.py feasibility   # prices only; writes thin_usable.json
     uv run python scripts/analysis/tennis_thin_calib.py power 200     # prices only; simulated outcomes
+    uv run python scripts/analysis/tennis_thin_calib.py run           # READS OUTCOMES: fit, rule, gate, capacity
     uv run python scripts/analysis/tennis_thin_calib.py selftest
 
 Neither `feasibility` nor `power` reads a real outcome value (feasibility only checks that a result
@@ -227,6 +228,85 @@ def power(reps):
     (D / "thin_power.json").write_text(json.dumps({"reps": reps, "result": res}, indent=2))
 
 
+def beta_ci(mid, y, event_idx, is_test, seed=0):
+    """Event-cluster bootstrap (BOOT) of the pooled logistic fit on the FIT half -> 95% percentile CI of beta."""
+    fit = np.where(~is_test)[0]
+    by_ev = defaultdict(list)
+    for i in fit:
+        by_ev[event_idx[i]].append(i)
+    groups = [np.array(v) for v in by_ev.values()]
+    rng = np.random.default_rng(seed)
+    x, betas = logit(mid), []
+    for _ in range(BOOT):
+        idx = np.concatenate([groups[j] for j in rng.integers(0, len(groups), len(groups))])
+        betas.append(fit_logistic(x[idx], y[idx])[1])
+    return [float(q) for q in np.quantile(betas, [0.025, 0.975])]
+
+
+def label(passed, ci):
+    if passed:
+        return "PASS"
+    if ci[0] > 1.0:
+        return "calibration bias detected; not profitable under the pinned rule at this n"
+    return "no evidence of bias >= 1.3 at 80% power; underpowered below"
+
+
+def live_capacity(lo, hi):
+    """Median top-of-book YES ask size among open markets whose best ask is in [lo, hi]."""
+    from weather_markets.kalshi_api import KalshiClient
+    c, sizes = KalshiClient(), []
+    for s in CONFIRM:
+        cur = None
+        while True:
+            d = c._request("GET", "/markets", params={"series_ticker": s, "status": "open", "limit": 1000,
+                                                      **({"cursor": cur} if cur else {})})
+            for m in d.get("markets", []):
+                book = c._request("GET", f"/markets/{m['ticker']}/orderbook").get("orderbook_fp") or {}
+                no = [(float(p), float(q)) for p, q in book.get("no_dollars") or []]
+                if not no:
+                    continue
+                best_no, size = max(no)
+                if lo <= 1 - best_no <= hi:
+                    sizes.append(size)
+            cur = d.get("cursor")
+            if not cur or not d.get("markets"):
+                break
+    return (float(np.median(sizes)) if sizes else 0.0), len(sizes)
+
+
+def run():
+    legs = json.loads((D / "thin_usable.json").read_text())
+    mid, ask, spread, ev, is_test, tickers = design(legs)
+    y = np.array([1.0 if l["result"] == "yes" else 0.0 for l in legs])  # first read of real outcomes
+    g = gate(mid, ask, y, ev, is_test, seed=0)
+    ci = beta_ci(mid, y, ev, is_test)
+    a, b = g["alpha"], g["beta"]
+    phat = 1 / (1 + np.exp(-(a + b * logit(mid))))
+    trade = is_test & (phat - ask - fee_pc(ask) > 0)
+    out = {"legs": len(legs), "test_legs": int(is_test.sum()), **g, "beta_ci95_fit_half": ci}
+    if trade.any():
+        lo, hi = (float(q) for q in np.quantile(ask[trade], [0.1, 0.9]))
+        med, n_live = live_capacity(lo, hi)
+        out["capacity"] = {"ask_region_q10_q90": [lo, hi], "live_median_ask_size": med, "live_markets": n_live,
+                           "pass": med >= C}
+        out["gate_with_capacity"] = bool(g["pass"] and med >= C)
+    else:
+        out["gate_with_capacity"] = False
+    out["label"] = label(out["gate_with_capacity"], ci)
+    # REPORTED only: per-series fit and test-half P&L of the pooled rule
+    series = np.array([l["series"] for l in legs])
+    out["by_series_reported"] = {}
+    for sname in CONFIRM:
+        m = series == sname
+        t = trade & m
+        out["by_series_reported"][sname] = {
+            "beta_fit_half": float(fit_logistic(logit(mid[m & ~is_test]), y[m & ~is_test])[1]) if (m & ~is_test).sum() > 50 else None,
+            "trades": int(t.sum()),
+            "mean_pnl_pc": float((y - ask - fee_pc(ask))[t].mean()) if t.any() else None}
+    (D / "thin_result.json").write_text(json.dumps(out, indent=2))
+    print(json.dumps(out, indent=2))
+
+
 def selftest():
     # start detection: flat OI then a jump -> index of the jump; no jump -> None
     mk = lambda oi, t: {"end_period_ts": t, "open_interest_fp": str(oi),
@@ -243,6 +323,9 @@ def selftest():
     y = (rng.random(50_000) < 1 / (1 + np.exp(-1.3 * logit(p)))).astype(float)
     a, b = fit_logistic(logit(p), y)
     assert abs(b - 1.3) < 0.05 and abs(a) < 0.05, (a, b)
+    assert label(True, [0.9, 1.1]) == "PASS"
+    assert label(False, [1.05, 1.3]).startswith("calibration bias detected")
+    assert label(False, [0.95, 1.2]).startswith("no evidence")
     print("thin calib selftest OK")
 
 
@@ -252,6 +335,8 @@ if __name__ == "__main__":
         feasibility()
     elif len(cmd) == 2 and cmd[0] == "power":
         power(int(cmd[1]))
+    elif cmd == ["run"]:
+        run()
     elif cmd == ["selftest"]:
         selftest()
     else:
