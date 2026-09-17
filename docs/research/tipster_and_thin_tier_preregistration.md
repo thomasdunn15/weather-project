@@ -153,3 +153,20 @@ WTA Challenger 1.361 (smallest series, ~450 fit-half legs). A hypothesis for for
   The sole legitimate follow-up is a FRESH pre-registered forward test on new WTA Challenger data (this sample
   generated the hypothesis), preceded by a volume/capacity check — the series has only 1,072 settled markets
   in its whole history.
+
+### Critic notes on the result (adjudicated)
+1. **Mechanism:** "FAIL — 0 trades: the fitted β̂ never cleared ask + fee." A model-side null; test-half P&L
+   was never scored. Not an execution-side loss.
+2. **Reading, attenuation-adjusted (supersedes the qualified reading above):** the simulation ran β̂ ~0.02 low,
+   so the fit-half CI is ≈ [0.997, 1.126] on the true scale. A tradeable bias is excluded for ~70¢ favourites on
+   median books, but not for 80–90¢ favourites even at 3¢. Best case at the CI edge (90¢ favourite, 1¢ book):
+   +1.13¢/contract after ask and fee, ≈0 at the point estimate. **Wording: "No material tradeable FLB; at most ~1¢/contract on
+   the tightest heavy-favourite books at the CI's upper edge, ≈0 at the point estimate."**
+3. **#4 null branch — the critic proposed the raw-price null (β̂ CI includes 1.0); NOT adopted.** The pinned #4 text
+   says calibrate with #1's pooled fit "if #1 runs", taking the CI edge most generous to no-skill per bet side.
+   #1 ran, so that applies — to THIN-TIER TENNIS SINGLES ONLY (ITF men/women, WTA Challenger): α = 0.027 (point),
+   β = 1.105 (CI upper) for favourite-side bets, β = 0.976 (CI lower) for longshot-side bets. Every other market
+   uses the raw fill-minute mid. This is the more conservative branch for SKILL-EVIDENCE.
+4. **WTA Challenger 1.361 [1.026, 1.758]:** the largest of three splits on the smallest sample, so winner's-curse
+   inflated. A confirmatory CI half-width of 0.10 needs ~7,300 legs ≈ 1.6 years at ~88 legs/week. **Recorded as
+   "not testable at useful power in a reasonable horizon; never re-test on this data."**
