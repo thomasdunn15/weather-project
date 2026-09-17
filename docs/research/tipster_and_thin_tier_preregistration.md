@@ -77,7 +77,14 @@ ceil(0.07 · C · P(1−P) · fee_multiplier) cents / C (series: quadratic, mult
 ≥ 100 trades, AND capacity: on a live sample of open markets in these series, the median top-of-book
 ask size in the rule's price region ≥ 100 contracts.
 
-**Power check FIRST, on prices only, before outcomes:** simulate with noisy mids drawn from the real
-spread distribution and execution at the real asks. Require **P(gate | β = 1.4) ≥ 80%**; report
-β = 1.2 and 1.3. The reviewers put breakeven at β ≈ 1.10–1.14 on 1¢ books and ≈ 1.2–1.3 on ITF's
-2–4¢ books, so a power target at β = 1.2 would be meaningless. Below 80% → UNDERPOWERED, not run.
+**Power check FIRST, on prices only, before outcomes.** Simulate with noisy mids drawn from the real
+spread distribution and execution at the real asks, and report P(gate) at β ∈ {1.1, 1.2, 1.3, 1.4}.
+*Amended before any power number was computed (critic's correction + defender's labelling):* on ITF's
+measured median 2¢ spread, breakeven for 70–90¢ favourites is β ≈ 1.09–1.14, so β = 1.2 IS the
+tradeable bias.
+- **Target: P(gate | β = 1.2) ≥ 80%.** Met → run; a FAIL reads "no tradeable bias ≥ 1.2".
+- **Target missed, but some β80 ≤ 1.4 reaches 80%** → still run. A PASS stands as is. A non-PASS is
+  recorded as **"no evidence of bias ≥ β80 at 80% power; underpowered below"** — never "thin tier is
+  efficient", and never cited as "don't re-test".
+- **Not even β = 1.4 reaches 80%** → UNDERPOWERED, not run.
+Feasibility also REPORTS the hours between the quote candle and the detected start (candle staleness).
