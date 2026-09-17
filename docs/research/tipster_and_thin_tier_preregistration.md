@@ -170,3 +170,7 @@ WTA Challenger 1.361 (smallest series, ~450 fit-half legs). A hypothesis for for
 4. **WTA Challenger 1.361 [1.026, 1.758]:** the largest of three splits on the smallest sample, so winner's-curse
    inflated. A confirmatory CI half-width of 0.10 needs ~7,300 legs ≈ 1.6 years at ~88 legs/week. **Recorded as
    "not testable at useful power in a reasonable horizon; never re-test on this data."**
+   **Critic conceded (3).** Do NOT swap the attenuation-adjusted CI into #4: the fitted (α, β) with its UNADJUSTED
+   CI is the correct map from a noisy observed mid to an outcome probability, and #4 applies it to noisy
+   fill-minute mids. The adjustment is only for reading the true β economically (and the two differ by ~0.4¢
+   on a 70¢ favourite anyway).
