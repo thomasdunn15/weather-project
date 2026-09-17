@@ -1,0 +1,83 @@
+# Tipster log (#4) + thin-tier tennis singles calibration (#1) — pre-registration
+
+Adjudicated 2026-09-17 by tdunn-5c from the critic (tdunn-95) and defender (tdunn-4a) finals —
+both GO-WITH-CHANGES, converged. **T_start for #4 = the commit time of this file.** Nothing about
+outcomes has been analysed for either test. Do not change thresholds after seeing data.
+
+Context: the user's Kalshi settlements 09-06→09-16 — parlays 17 bets +$3,180 (exact luck p = 0.011,
+two long shots = all of it), tennis singles −$469, other singles −$419. The broad parlay-mispricing
+study was ruled NO (liquid independent-leg combos fill at Π(leg mids), ratio 0.999, n=60).
+
+---
+## #4 — Tipster log: is the tailed flow beating its own prices?
+
+**Label:** "user discretionary edge". The user does not tail every pick, so this measures the bets
+the user chose and executed. It becomes a test of the tipster only if the user logs every tipster
+pick (taken or not) externally, starting before those picks settle.
+
+**Cohort:** the first **60 markets** whose first filled order has `created_time ≥ T_start`, in the
+user's Kalshi account, series ≠ KXHIGH*. Orders on one market are aggregated (they share an outcome).
+Fills are counted by `fill_count_fp`. Markets exited before settlement are excluded and counted.
+Void/scalar results are excluded and counted. The 09-06→T_start selection period is REPORTED ONLY,
+never pooled.
+
+**Primary statistic:** the constant-ROI score S = Σ (y − p)/(1 − p) over cohort markets. This is the
+score test of true win probability q = p(1 + r) at r = 0. One-sided Monte Carlo p-value (≥200k draws)
+under the null.
+
+**Null probability p per market (the no-skill price):**
+- Singles: the market's own two-sided candlestick mid at the fill minute. For thin-tier tennis series,
+  calibrate with #1's pooled (α, β) if #1 runs, taking the CI edge most generous to no-skill for that
+  bet's side.
+- Combos: simulate at LEG level. Each leg is Bernoulli(leg mid at the fill minute, two-sided quote
+  required), so combos sharing a leg are dependent in the null. Legs without a usable quote are
+  simulated jointly via connected components of combos sharing those legs, with p = the combo's own
+  fill price.
+
+**Reported alongside:** the probability-point version Σ(y − p), gross and net P&L from settlements,
+and parlays-only / singles-only splits.
+
+**Single look:** when the 60th cohort market settles, or on 2026-11-30 with whatever has settled.
+**SKILL-EVIDENCE** iff p < 0.05 AND realised net P&L > 0. Otherwise **NOT-DISTINGUISHABLE**.
+
+**Power, stated before any cohort data (reviewers' computation; to be re-verified by simulation from the
+selection-period price/stake profile and appended):** N=60 gives ~80% power only at roughly **+50% ROI**
+on the score (the gross-P&L statistic had ~27% at +50%). **+10% ROI needs N ≈ 876 (~10 months).** A
+NOT-DISTINGUISHABLE at N=60 therefore rules out only a very large edge.
+
+---
+## #1 — Thin-tier tennis singles: favourite-longshot calibration at executable prices
+
+**Series.** Confirmatory, never examined: KXITFMATCH, KXITFWMATCH, KXWTACHALLENGERMATCH.
+Exploratory only: cached KXATPCHALLENGERMATCH (partly seen via the tennis gate's log loss).
+
+**Data.** Settled markets via cursor paging (never `status=finalized`, which returns 400). Keep
+result ∈ {yes, no}; count the rest. Drop markets closed <24h before the fetch (candle lag). Exclude
+events the user bet on in the selection period (singles and combo legs).
+
+**Match start.** The OI-acceleration inflection, as in the tennis gate. Report the detection rate.
+Failures are DROPPED. Nominal `occurrence_datetime` is never used.
+
+**Pre-match quote.** Hourly candlestick `yes_bid`/`yes_ask` close at the last hour before the
+inflection: two-sided, spread ≤ 10¢, and |mid − 0.5| ≤ 0.45 (blocks 1¢/94¢ placeholder books). Mid is
+used for the fit; the ask for execution.
+
+**Feasibility gate per series, first:** report detection rate, quote availability and the spread
+distribution. A series is used only with ≥ 300 usable events.
+
+**Model.** One pooled logistic fit, outcome ~ α + β·logit(mid), with both legs and clustering by event.
+β is REPORTED; P&L gates. Split by close-date order: first half of usable events = fit, second
+half = test.
+
+**Trading rule (the only one):** in the test half, buy YES at the ask wherever
+p̂(α, β) − ask − fee > 0. Fee per order at C = 100 contracts:
+ceil(0.07 · C · P(1−P) · fee_multiplier) cents / C (series: quadratic, multiplier 1).
+
+**Gate:** test-half net P&L per contract, event-cluster bootstrap (2,000) 95% CI lower > 0, AND
+≥ 100 trades, AND capacity: on a live sample of open markets in these series, the median top-of-book
+ask size in the rule's price region ≥ 100 contracts.
+
+**Power check FIRST, on prices only, before outcomes:** simulate with noisy mids drawn from the real
+spread distribution and execution at the real asks. Require **P(gate | β = 1.4) ≥ 80%**; report
+β = 1.2 and 1.3. The reviewers put breakeven at β ≈ 1.10–1.14 on 1¢ books and ≈ 1.2–1.3 on ITF's
+2–4¢ books, so a power target at β = 1.2 would be meaningless. Below 80% → UNDERPOWERED, not run.
