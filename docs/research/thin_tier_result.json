@@ -1,0 +1,31 @@
+{
+  "legs": 17273,
+  "test_legs": 8490,
+  "alpha": 0.026913660960393413,
+  "beta": 1.039393612168319,
+  "trades": 0,
+  "pass": false,
+  "beta_ci95_fit_half": [
+    0.9762876691894454,
+    1.105070604590207
+  ],
+  "gate_with_capacity": false,
+  "label": "no evidence of bias >= 1.3 at 80% power; underpowered below",
+  "by_series_reported": {
+    "KXITFMATCH": {
+      "beta_fit_half": 1.024964914818307,
+      "trades": 0,
+      "mean_pnl_pc": null
+    },
+    "KXITFWMATCH": {
+      "beta_fit_half": 1.0288600148717653,
+      "trades": 0,
+      "mean_pnl_pc": null
+    },
+    "KXWTACHALLENGERMATCH": {
+      "beta_fit_half": 1.3609869588155972,
+      "trades": 0,
+      "mean_pnl_pc": null
+    }
+  }
+}

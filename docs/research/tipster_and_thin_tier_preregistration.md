@@ -130,3 +130,15 @@ spreads, execution at real asks + per-order fee at C = 100.
 - **non-PASS otherwise** → "no evidence of bias ≥ 1.3 at 80% power; underpowered below".
 - Confirmed by code: the power simulation couples legs — one draw per event (`ev_out[e]`), the other leg
   is the exact complement — so the power claim is not inflated by independent leg draws.
+
+## #1 RESULT (2026-09-17) — FAIL
+Pooled fit on the first half (by close date): α = 0.027, **β̂ = 1.039, 95% event-cluster CI [0.976, 1.105]**.
+Pinned rule on the test half (8,490 legs): **0 trades** — p̂ − ask − fee never > 0. Gate fails; capacity
+not reached.
+**Pinned label:** "no evidence of bias ≥ 1.3 at 80% power; underpowered below". (β̂ CI lower 0.976 ≤ 1.0,
+so not the "calibration bias detected" branch.)
+**Reading of the pre-registered interval (reported):** breakeven on these 3¢ books is β ≈ 1.12–1.17 for
+70–90¢ favourites, and the CI upper bound is 1.105, so the fit half itself argues against a tradeable
+favourite-longshot bias. Pooled ITF + WTA Challenger singles look close to calibrated at pre-match quotes.
+**Per-series (REPORTED only, one of three splits, not a finding):** ITF men β̂ 1.025, ITF women 1.029,
+WTA Challenger 1.361 (smallest series, ~450 fit-half legs). A hypothesis for forward data at most.
