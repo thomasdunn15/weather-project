@@ -121,3 +121,12 @@ spreads, execution at real asks + per-order fee at C = 100.
   recorded as "no evidence of bias ≥ 1.3 at 80% power; underpowered below" — the profitable band
   ~1.12–1.3 on 3¢ books cannot be ruled out.
 - Fitted β is attenuated ~1–2% by quote noise (errors-in-variables), as expected.
+
+## #1 label split + β̂ CI (critic; pinned before any real outcome is read)
+- β̂ CI = event-cluster bootstrap (2,000) of the pooled logistic fit on the FIT half, 95% percentile.
+- **PASS** → as gated.
+- **non-PASS with β̂ CI lower > 1.0** → "calibration bias detected (β̂ = x [lo, hi]); not profitable under
+  the pinned rule at this n". Never a null, never "don't re-test".
+- **non-PASS otherwise** → "no evidence of bias ≥ 1.3 at 80% power; underpowered below".
+- Confirmed by code: the power simulation couples legs — one draw per event (`ev_out[e]`), the other leg
+  is the exact complement — so the power claim is not inflated by independent leg draws.
