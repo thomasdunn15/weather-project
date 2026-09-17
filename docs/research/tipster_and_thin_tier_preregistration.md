@@ -87,6 +87,12 @@ tradeable bias.
   recorded as **"no evidence of bias ≥ β80 at 80% power; underpowered below"** — never "thin tier is
   efficient", and never cited as "don't re-test".
 - **Not even β = 1.4 reaches 80%** → UNDERPOWERED, not run.
+- **Size check (critic; pinned while the power sim runs, before its output is read):** β = 1.0 is the
+  gate's false-positive rate. **P(gate | β = 1.0) ≤ 10/200 is REQUIRED** before anything is licensed;
+  report the Clopper–Pearson upper bound. If it fails, the gate is invalid at this design and #1 does
+  not run, whatever the power at β = 1.2.
+- Also report P(≥ 100 trades | β) and P(CI lower > 0 | β) separately, so a power shortfall from too
+  few trades can be told apart from a CI that is too wide.
 Feasibility also REPORTS the hours between the quote candle and the detected start (candle staleness).
 
 **Feasibility result (prices only, 2026-09-17):** all three confirmatory series feasible.
