@@ -1,0 +1,6 @@
+legs 17,273 | events 9,479 | test legs 8,490
+beta=1.0: gate 0/200 | >=100 trades 44/200 | CI>0 0/200 | beta_hat~0.984 trades~0
+beta=1.1: gate 10/200 | >=100 trades 169/200 | CI>0 10/200 | beta_hat~1.079 trades~1028
+beta=1.2: gate 109/200 | >=100 trades 200/200 | CI>0 109/200 | beta_hat~1.179 trades~2566
+beta=1.3: gate 194/200 | >=100 trades 200/200 | CI>0 194/200 | beta_hat~1.285 trades~3225
+beta=1.4: gate 200/200 | >=100 trades 200/200 | CI>0 200/200 | beta_hat~1.375 trades~3487

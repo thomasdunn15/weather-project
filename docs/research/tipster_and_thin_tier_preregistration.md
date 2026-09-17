@@ -103,3 +103,21 @@ ITF women 4,270 (7,783 legs; 97.5%; 1/3/7¢), WTA Challenger 465 (908 legs; 93.5
 *Disclosure:* the critic proposed the 6h cap without seeing the data, but the message arrived after
 the feasibility run had printed staleness (q90 = 1h). Adopted anyway: staleness carries no outcome
 information, and the cap value was set blind.
+
+## #1 power result (2026-09-17, prices only — no real outcome read)
+17,273 legs, 9,479 events, 8,490 test legs. 200 reps per β (seed 20260917), noisy mids within real
+spreads, execution at real asks + per-order fee at C = 100.
+
+    beta   gate     >=100 trades   CI lower > 0   beta_hat (median)   trades (median)
+    1.0    0/200     44/200          0/200          0.984                 0
+    1.1   10/200    169/200         10/200          1.079             1,028
+    1.2  109/200    200/200        109/200          1.179             2,566
+    1.3  194/200    200/200        194/200          1.285             3,225
+    1.4  200/200    200/200        200/200          1.375             3,487
+
+- **Size check PASSES:** P(gate | β = 1.0) = 0/200 (one-sided 95% CP upper bound 1.49%) ≤ 10/200.
+- **β = 1.2 target MISSED (54.5%).** The shortfall is CI width (≥100 trades in 200/200), not trade count.
+- **β80 ∈ (1.2, 1.3]; the pinned grid reports 1.3.** Per the rule, #1 RUNS. A PASS stands. A non-PASS is
+  recorded as "no evidence of bias ≥ 1.3 at 80% power; underpowered below" — the profitable band
+  ~1.12–1.3 on 3¢ books cannot be ruled out.
+- Fitted β is attenuated ~1–2% by quote noise (errors-in-variables), as expected.
