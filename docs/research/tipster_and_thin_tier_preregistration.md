@@ -88,3 +88,12 @@ tradeable bias.
   efficient", and never cited as "don't re-test".
 - **Not even β = 1.4 reaches 80%** → UNDERPOWERED, not run.
 Feasibility also REPORTS the hours between the quote candle and the detected start (candle staleness).
+
+**Feasibility result (prices only, 2026-09-17):** all three confirmatory series feasible.
+ITF men 4,744 usable events (8,582 legs; start detection 92.8%; spread q10/50/90 = 1/3/7¢),
+ITF women 4,270 (7,783 legs; 97.5%; 1/3/7¢), WTA Challenger 465 (908 legs; 93.5%; 1/1/2¢).
+114 selection-period events excluded. Quote staleness q50 = q90 = 1h.
+**Staleness cap (critic):** drop a leg whose quote candle is >6h before the detected start, counted.
+*Disclosure:* the critic proposed the 6h cap without seeing the data, but the message arrived after
+the feasibility run had printed staleness (q90 = 1h). Adopted anyway: staleness carries no outcome
+information, and the cap value was set blind.
