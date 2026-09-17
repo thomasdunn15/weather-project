@@ -211,16 +211,19 @@ def power(reps):
     print(f"legs {len(legs):,} | events {len(set(ev.tolist())):,} | test legs {int(is_test.sum()):,}", flush=True)
     rng, res = np.random.default_rng(20260917), {}
     for beta in BETAS:
-        passes, betas_hat, trades = 0, [], []
+        passes, enough, ci_pos, betas_hat, trades = 0, 0, 0, [], []
         for r in range(reps):
             m2, a2, y = simulate(mid, spread, ev, tickers, beta, rng)
             g = gate(m2, a2, y, ev, is_test, seed=r)
             passes += g["pass"]
+            enough += g["trades"] >= MIN_TRADES
+            ci_pos += g.get("ci_lower", -1) > 0
             betas_hat.append(g["beta"])
             trades.append(g["trades"])
-        res[str(beta)] = {"P_gate": passes / reps, "beta_hat_median": float(np.median(betas_hat)),
-                          "trades_median": int(np.median(trades))}
-        print(f"beta={beta}: P(gate)={passes}/{reps}  beta_hat~{np.median(betas_hat):.3f}  trades~{int(np.median(trades))}", flush=True)
+        res[str(beta)] = {"gate": passes, "trades_ge_100": enough, "ci_lower_gt_0": ci_pos, "reps": reps,
+                          "beta_hat_median": float(np.median(betas_hat)), "trades_median": int(np.median(trades))}
+        print(f"beta={beta}: gate {passes}/{reps} | >=100 trades {enough}/{reps} | CI>0 {ci_pos}/{reps} | "
+              f"beta_hat~{np.median(betas_hat):.3f} trades~{int(np.median(trades))}", flush=True)
     (D / "thin_power.json").write_text(json.dumps({"reps": reps, "result": res}, indent=2))
 
 
