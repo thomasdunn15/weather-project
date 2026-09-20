@@ -243,6 +243,51 @@ near miss and it is not an artifact of the uncertainty band.
 9.28%/yr bar). The perp-vs-perp structure now FAILS its historical reconstruction over Jun–Aug.
 Nothing in the S5 perps thread is licensed for forward work.
 
+### Defender review (tdunn-25, adjudicated 2026-09-20) — the FAIL was UNDERSTATED
+
+**The durable finding is not "misses the gate by 6.38%/yr". It is that the spread is ZERO.** Derived
+from the pinned bounds (bound = Kalshi − 6.25 gate) and verified against the recorded Kalshi figure
+of 6.76%/yr over 268 windows:
+
+    window   Kalshi    CDE   spread     (gate needs >= +6.25)
+    Jun        5.66   5.30    +0.36
+    Jul        2.74   8.70    -5.96
+    Aug       11.75   6.49    +5.26
+    JunAug     6.76   6.89    -0.13
+
+**Kalshi − CDE = −0.13 %/yr over Jun–Aug.** Not below the bar — zero. Month to month the spread
+swings ±6 points and averages nothing. **This cannot be rescued by any choice of bound**, which makes
+it a stronger and more durable result than the miss-distance framing, and it answers (d): the bar was
+not set wrong. At a spread of −0.13, every positive bar fails; even the collateral-yield variant
+(3.39%) misses by ~3.5 points. The bar would only have mattered in the 3–6% range.
+
+**ROOT-CAUSE LESSON — this is why s5 existed at all.** The original survey's "+7.0%/yr edge on all 13
+assets" was measured against **Hyperliquid, which a US person cannot trade**. That was an **access
+premium, not a venue differential**. Rule for every future venue survey: *a differential is an edge
+only between two venues you can BOTH trade; a differential against an inaccessible venue measures
+access.* Same asset, two accessible venues, same regime → the spread is zero, which is exactly what
+was measured here.
+
+**Second transferable lesson:** where differentials can survive is where the venues' **rules** differ,
+not where their demand differs — dead zone vs continuous, 8-hourly vs hourly.
+
+**NOT A LEAD — a candidate requiring explicit user approval before any work.** The gate covered BTC
+alone. The two venues run different funding rules (Kalshi 8-hourly with a ±1bp dead zone, measured
+54–97% exact-zero windows; CDE hourly and continuous), and alt pairs were never tested. Capacity is
+not the blocker at this size ($3.5k = 0.10–0.36% of OI on ETH, HYPE, XRP, ZEC, BCH, SOL, NEAR). The
+alts are also better conditioned than BTC was: the 16 alt products were IN the bias-validation set, so
+each carries a measured per-product bias rather than needing BTC's ±5.5%/yr prediction interval.
+**But the defender's own supporting snapshot is noise and they said so** — annualising a single hourly
+CDE print ×8760 is wildly unstable, and their 09-16 and 09-20 snapshots disagree by 20–50 points on
+the same assets (SOL 0 → +27%, ZEC +7 → +60%, HYPE −4 → +13%). **If this is ever run it must
+pre-register the asset set with a pooled statistic or Bonferroni** — picking the best of 12 assets
+after a failed BTC test is the winner's-curse setup we have already been bitten by.
+
+**Collector `cde_step0` STAYS RUNNING.** Both reviewers converged here and it supersedes the earlier
+"can be stopped" note. Stopping is the one irreversible act: CDE publishes no history, so a stop loses
+those hours permanently and a restart begins at zero, while the reconstruction cannot substitute at
+this bar (±5.5%/yr for a new product against a 6.25% threshold). It costs one cron line.
+
 ### Critic review (tdunn-b0, adjudicated 2026-09-20) — verdict upheld, three claims sharpened
 
 **August does NOT clear — claim withdrawn.** On point estimates **all four windows miss**: Jun +5.89,
@@ -279,4 +324,4 @@ the 10% cap (BNB 0.833, PAU 0.333, AVE 0.208, BCP 0.125, DOP 0.125) were exclude
 at or under the cap was kept. `band_products_invalid_hour_share` reports all 21 for transparency and
 is not the band set; `band_products_used` is.
 
-**Collector `cde_step0` can be stopped.** Its purpose was to license and calibrate P1; P1 has run.
+~~**Collector `cde_step0` can be stopped.**~~ **SUPERSEDED** — see the defender review: it stays running.
