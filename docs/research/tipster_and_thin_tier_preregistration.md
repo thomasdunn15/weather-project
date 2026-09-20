@@ -147,6 +147,51 @@ precisely the shape of this tipster's book.
 rough start detector, not the pinned one. Treat the implied MDE (~5–11% ROI at ~200 legs for
 φ = 0.5–0.25, against the primary's ~+50%) as order-of-magnitude only.
 
+### #4 AMENDMENT ROUND 3 (2026-09-20) — ESTIMANDS PINNED, DEBATE CLOSED
+
+Critic argued SECONDARY-A "can never raise confidence above what the primary alone supports".
+Adjudicator argued the leg data is a strict refinement of the ticket data (ticket = AND of legs), so
+the primary is the lossy statistic and the cap is backwards. **Defender resolved it: the refinement
+claim is right about the DATA and wrong about the STATISTIC, because the two endpoints estimate
+DIFFERENT PARAMETERS.**
+
+- Ticket estimand: E[Π yᵢ] − p_ticket — a functional of the **joint** law.
+- Leg score Σ(yᵢ−pᵢ)/(1−pᵢ) — a functional of the **marginals** only.
+
+These coincide only under (i) p_ticket = Π(leg mids) and (ii) conditional independence of legs.
+**Neither holds here.** (i) The 0.999 product-of-mids ratio was measured on *liquid independent*
+legs; it does NOT extend to thin-tier legs, which is what this tipster trades — so **ticket markup
+must be MEASURED per ticket, never assumed to be 1**. (ii) Conditional independence fails outright
+for same-event legs. With dependent legs, marginal edge can be zero while ticket edge is negative
+(negative dependence makes the AND rarer than the product), or the reverse.
+
+**PINNED — cap by ESTIMAND, not by confidence level:**
+- **Primary → ticket profitability.** The ONLY endpoint that may support a claim about whether the
+  tailed flow makes money. SKILL-EVIDENCE / NOT-DISTINGUISHABLE is its verdict alone.
+- **SECONDARY-A → pick skill (marginal).** The BEST evidence about whether he picks well, and it may
+  support that claim at its own strength. It may NOT raise confidence about ticket profitability.
+- **SECONDARY-B → the absorbed portion of information (φ).**
+- **No p-multiplication and no "two of three endpoints agree"** — the statistics share data and are
+  strongly correlated under any alternative. This half of the critic's cap stands.
+
+**PINNED — the decomposition, so divergence is measured rather than narrated:**
+
+    ticket edge  ≈  leg edge  −  markup  −  fee          markup = p_ticket / Π(leg mids at fill minute)
+
+Both inputs are already captured. **"The stacked combo fee is eating the edge" must be evaluated as
+this number, never asserted as the reading of a divergence.**
+
+**PRE-STATED: "SECONDARY-A positive, primary negative" is the EXPECTED pattern, not an anomaly** —
+the primary needs ~+50% ROI at N=60 while SECONDARY-A needs far less, so any true edge between the
+two detection thresholds produces exactly that split, and it implies nothing about fees. Honest
+readings, enumerated now so none is fitted post hoc: (1) a real but modest edge sitting between the
+thresholds; (2) negative dependence among same-draw / same-event legs driving a wedge between
+marginal and joint edge; (3) stake–edge correlation — bigger tickets carrying worse legs, so picks
+win while money loses; (4) markup plus fee exceeding the leg edge, **iff the decomposition shows it**.
+
+**Debate closed.** Round-1 rulings stand; round-2 hardening stands; this supersedes the round-1 pin
+on SECONDARY-A's status. No further amendment before the single simultaneous look.
+
 ---
 ## #1 — Thin-tier tennis singles: favourite-longshot calibration at executable prices
 
