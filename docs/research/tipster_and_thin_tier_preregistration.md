@@ -138,10 +138,13 @@ open market to sell into. Do not re-propose it.
 **Resolving power (defender, measured; ranking robust, absolute numbers are order-of-magnitude).**
 Per leg, drift-vs-outcome SNR ratio is φ·√(p(1−p))/σ_clv, giving SECONDARY-B roughly 2–4× SECONDARY-A
 at φ=0.5 — but only over the portion of edge the market absorbs before start. **If the two disagree,
-the gap estimates φ; it is not a contradiction.** Leg-level vs ticket-level outcome SNR per ticket at
-+10%/leg: L=3 @50¢ → 1.4×; L=4 @30¢ → 3.1×; L=5 @15¢ → **17.7× (312× in n)**. A five-leg longshot
-ticket is nearly always zero at ticket level while its legs each carry real information — which is
-precisely the shape of this tipster's book.
+**[WITHDRAWN — see ROUND 4 CORRECTION 2.** A leg-level vs ticket-level SNR table stood here
+(L=3 @50¢ 1.4×; L=4 @30¢ 3.1×; L=5 @15¢ 17.7×). Its rows fix the LEG price, implying a ticket at
+0.000076 on the last row — a 1-in-13,169 parlay that does not exist. **SNR is dropped from this
+pre-registration entirely**; the justification for leg-level scoring is expected informative events
+(60 tickets @2.3¢ → 1.4 expected wins vs ~300 leg observations), not an SNR multiple.**]** The
+surviving qualitative point: a five-leg longshot ticket is nearly always zero at ticket level while
+its legs each carry real information — precisely the shape of this tipster's book.
 
 **CAVEAT, carried deliberately:** σ_clv = 6.03¢ comes from 49 thin-tier singles at a 3h lead using a
 rough start detector, not the pinned one. Treat the implied MDE (~5–11% ROI at ~200 legs for
