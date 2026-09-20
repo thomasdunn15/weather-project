@@ -45,6 +45,63 @@ selection-period price/stake profile and appended):** N=60 gives ~80% power only
 on the score (the gross-P&L statistic had ~27% at +50%). **+10% ROI needs N ≈ 876 (~10 months).** A
 NOT-DISTINGUISHABLE at N=60 therefore rules out only a very large edge.
 
+### #4 AMENDMENT (2026-09-20, pinned before any cohort outcome was examined)
+
+Debate: critic tdunn-b0, defender tdunn-25, adjudicated tdunn-23. Proposal was a closing-line-value
+secondary. **CLV as proposed is REJECTED; two leg-level secondaries are adopted in its place.**
+
+**Why CLV-vs-fill is dead (critic, measured).** Combo markets have no independent quote stream —
+candles exist only where trades happened (22 randomly sampled resolved combos: 0 trades, 0 candles,
+bid=ask=0; 4 traded combos: 1–2 trades → 1–2 two-sided candles). So the "last pre-match mid" on a
+combo is either absent or *is the print from the tipster's own fill hour* — circular. CLV would have
+scored only singles, which are the losing half, and been silent on the parlays that are 100% of the
+profit.
+
+**What survives: both reviewers independently moved to the LEG level, which also dissolves the
+self-impact objection** — the tipster trades the combo, not the leg markets, so leg statistics carry
+no footprint from his own order. Both are computed from data the primary's null already requires.
+
+- **SECONDARY-A — leg outcome score (critic).** S_leg = Σ over legs (y_i − p_i)/(1 − p_i), p_i = the
+  leg's two-sided candle mid at the ticket's fill minute, y_i the leg's own settlement. Every leg
+  settles regardless of whether the ticket won. Inference by bootstrap **clustered by ticket**, with
+  legs shared across tickets resolved by connected component as in the primary null. Gives 2–16×
+  the observations, measures realised money rather than a proxy, and is directly actionable: if his
+  legs beat their own prices, the executable trade is the legs, skipping the stacked combo fee.
+- **SECONDARY-B — leg drift (defender).** D_leg = (leg mid at detected match start) − (leg mid at the
+  ticket's fill minute), signed in the direction the ticket needs. Mid-to-mid, so no entry-side
+  half-spread bias. Measured variance on 53 thin-tier markets: sd 6.03¢ at a 3h lead vs sd(outcome)
+  34.9¢ — **9–34× less variance**. This is the information test: if his edge is local knowledge the
+  market absorbs before start, D_leg sees it while outcomes are still noise.
+
+**D_leg is scored against a measured control, never against zero** (defender's condition; adopted).
+Pre-registered controls: (i) matched contemporaneous fills in thin-tier markets he did not pick,
+matched on series, price decile and time-to-start bucket; (ii) a placebo window on his own legs
+*before* the pick was published. Drift, entry-side bias and follower flow each produce positive raw
+drift with zero information, and the user's own tailing is part of that flow.
+
+**Start detection** uses #1's OI-inflection detector with the 6h staleness cap. Measured detection
+rate on the #1 universe: KXITFMATCH 92.8%, KXITFWMATCH 97.5%, **KXWTACHALLENGERMATCH 93.5%** — this
+resolves the reviewers' factual dispute; the critic's "0 detections on Challenger" was the old ATP
+gate's KXATPCHALLENGERMATCH, a different series. Cohort detection rate is reported and undetected
+legs are dropped and counted. Book depth at start is reported alongside D_leg, since information
+without depth is not realisable.
+
+**Both secondaries are NON-DECISIVE.** The SKILL-EVIDENCE / NOT-DISTINGUISHABLE verdict remains the
+ticket-level primary alone. Joint rule, pinned now: a secondary may only ever downgrade confidence
+(primary positive + both secondaries null → report as **SKILL-EVIDENCE, UNCORROBORATED**), never
+create it. Secondary thresholds: p < 0.01 each (guarding family-wise error across three endpoints).
+
+**Honest power (defender's own computation).** The secondaries do NOT rescue +10% ROI at N=60 — that
+still needs ~223 tickets even at 6¢. They move the detectable band from ~+96% ROI (outcome test at
+10¢) to roughly **+19–39%**: from "a preposterous tipster" to "an exceptional but possible one".
+
+**Known asymmetry, stated not hidden:** if his edge is private analysis the market never absorbs,
+D_leg stays flat while outcomes would still pay. A positive D_leg is informative; a null one is weak
+evidence. **Blindness caveat (critic):** the user sees his own running P&L daily, so analyst-level
+outcome-blindness is attested only for the analyst, not the account holder — this amendment is
+outcome-blind by construction (quotes only) and pinned before the look, which is the best available
+mitigation, not a perfect one.
+
 ---
 ## #1 — Thin-tier tennis singles: favourite-longshot calibration at executable prices
 
