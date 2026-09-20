@@ -150,7 +150,16 @@ class KalshiClient:
             raise KalshiAuthError(
                 f"Kalshi auth rejected ({resp.status_code}) on {method} {endpoint}: {resp.text[:200]}"
             )
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            # raise_for_status() reports only the status line, but Kalshi puts the
+            # actual reason (bad field, shard routing, risk check) in the body —
+            # which is what left the 09-17/09-20 order rejections undiagnosable.
+            # Same exception type so existing except-clauses still catch it.
+            raise httpx.HTTPStatusError(
+                f"{resp.status_code} on {method} {endpoint}: {resp.text[:500]}",
+                request=resp.request,
+                response=resp,
+            )
         return resp.json()
 
     # ----- read-only public methods -----------------------------------------
