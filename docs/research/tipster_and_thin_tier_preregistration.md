@@ -345,26 +345,47 @@ SINGLES priced above 1/(1+r)** (e.g. any single above 0.667 at r=+50%). The prim
 unaffected and remains valid; only the ~+50%-ROI power claim is undefined for those markets, and the
 power re-verification must report how many cohort markets fall outside the domain.
 
-**CORRECTION 2 — the 17.7× SNR figure is withdrawn. The real gain is ~1.0–1.3×.** The figure held
-leg ROI and ticket ROI at the same value, but five +10% legs compound to **+61%** at ticket level, so
-it compared the leg test against a ticket test handicapped to a much smaller effect. Recomputed
-under the natural mapping (leg ROI fixed, ticket ROI = (1+r)^L − 1, +10% per leg):
+**CORRECTION 2 — the 17.7× SNR figure is withdrawn, and SNR is dropped as the framing entirely.**
 
-    ticket  L   leg p    ticket ROI   SNR ratio   n-equivalent
-     0.50   3   0.794      +33.1%       1.03x        1.05x
-     0.30   4   0.740      +46.4%       1.11x        1.23x
-     0.15   5   0.684      +61.1%       1.28x        1.65x
-     0.37   5   0.820      +61.1%       1.02x        1.04x
+*(This correction was itself corrected once. The first diagnosis — "it held leg and ticket ROI equal,
+ignoring compounding" — was WRONG, adopted from the critic without checking it against the defender's
+original labels, which read "legs at 50¢/30¢/15¢". The formula did compound. Recording the real
+diagnosis, because the wrong one invites someone to re-introduce the table with compounding and
+believe it repaired.)*
 
-(The withdrawn mapping gives 7.84× on the 15¢/5-leg row; 17.7× needs still heavier favourites.)
+**Real diagnosis: parameterisation.** The table fixed the LEG price and let the ticket price fall out,
+landing far outside any realistic book:
 
-**The decision to score at leg level is UNCHANGED, but its justification is corrected.** Leg level is
-not adopted for an SNR multiple — that gain is marginal, and on the 37¢/5-leg shape it is ~nothing.
-It is adopted because: (1) every leg settles even when the ticket loses, removing the dependence on
-rare hits that gave the selection period an effective n of ~2; (2) it carries no self-impact, since
-he trades the combo and not the legs; (3) it is directly actionable — if legs beat their prices the
-executable trade is the legs; and (4) **SECONDARY-B is only computable at leg level at all**, because
-combo markets close ~3.5 minutes after the fill. Any claim that "the primary is nearly uninformative"
-is withdrawn with the 17.7×.
+    legs 0.50 x3 -> ticket 0.125000  ratio  1.38x   (1-in-8)
+    legs 0.30 x4 -> ticket 0.008100  ratio  3.12x   (1-in-123)
+    legs 0.15 x5 -> ticket 0.000076  ratio 17.66x   (a 1-in-13,169 parlay that does not exist)
+
+**Parameterise by TICKET price.** Verified over this tipster's actual range — his two winners were
+2.3¢ and 6.5¢, BELOW the 15–50¢ rows an earlier draft of this correction used:
+
+    ticket 0.023 L=5 -> legs 0.470   ratio 2.25x  (n-equiv 5.1x)
+    ticket 0.065 L=5 -> legs 0.579   ratio 1.63x  (n-equiv 2.7x)
+    ticket 0.150 L=5 -> legs 0.684   ratio 1.28x  (n-equiv 1.6x)
+    ticket 0.370 L=5 -> legs 0.820   ratio 1.02x  (n-equiv 1.0x)
+
+So the honest multiple across his book is **~1.6–2.2×**, not 17.7× and not the ~1.0–1.3× of the
+first correction.
+
+**But SNR is the wrong measure here and is dropped from the doc.** It is a mean/sd ratio resting on a
+normal approximation that fails outright on cheap tickets. **The quantity that actually justifies leg
+level is expected informative events:**
+
+    60 tickets @ 2.3c ->  1.4 expected ticket wins   <- the test is decided by whether one hit lands
+    60 tickets @ 6.5c ->  3.9 expected ticket wins   <- same
+    60 tickets @ 15c  ->  9.0 expected ticket wins
+    60 tickets @ 37c  -> 22.2 expected ticket wins
+    60 five-leg tickets -> 300 LEG observations, regardless of ticket price
+
+**That is the effective-n-of-2 problem stated exactly** — the same pathology that made the selection
+period's +$3,180 rest on two tickets. Leg-level scoring earns its place because 60 cheap tickets carry
+one or two informative events while their legs carry ~300. **No SNR figure is carried in this
+pre-registration.** The other three justifications (no self-impact; directly actionable; SECONDARY-B
+only computable at leg level) stand unchanged. "The primary is nearly uninformative" stays withdrawn
+as a slogan, though at 2.3¢ with 1.4 expected wins it is close to literally true.
 
 **Debate closed for real.** No further amendment before the single simultaneous look.
