@@ -189,8 +189,8 @@ thresholds; (2) negative dependence among same-draw / same-event legs driving a 
 marginal and joint edge; (3) stake–edge correlation — bigger tickets carrying worse legs, so picks
 win while money loses; (4) markup plus fee exceeding the leg edge, **iff the decomposition shows it**.
 
-**Debate closed.** Round-1 rulings stand; round-2 hardening stands; this supersedes the round-1 pin
-on SECONDARY-A's status. No further amendment before the single simultaneous look.
+**Round-1 rulings stand; round-2 hardening stands; this supersedes the round-1 pin on SECONDARY-A's
+status.** Two statistical corrections follow in round 4; no further amendment after those.
 
 ---
 ## #1 — Thin-tier tennis singles: favourite-longshot calibration at executable prices
@@ -321,3 +321,50 @@ WTA Challenger 1.361 (smallest series, ~450 fit-half legs). A hypothesis for for
    CI is the correct map from a noisy observed mid to an outcome probability, and #4 applies it to noisy
    fill-minute mids. The adjustment is only for reading the true β economically (and the two differ by ~0.4¢
    on a 70¢ favourite anyway).
+
+### #4 AMENDMENT ROUND 4 (2026-09-20) — two statistical corrections (critic, self-caught; verified)
+
+**CORRECTION 1 — SECONDARY-A's statistic is changed to Σ(y − p).** The constant-ROI score
+Σ(y−p)/(1−p) tests the alternative q = p(1+r), which requires **p ≤ 1/(1+r)**. Verified:
+
+    r=+10% -> p <= 0.909 | r=+25% -> p <= 0.800 | r=+50% -> p <= 0.667 | r=+100% -> p <= 0.500
+
+Parlay legs are favourites **by construction** — a 37¢ ticket implies equal legs at 0.608 (2 legs) /
+0.718 (3) / **0.820 (5)**; a 15¢ ticket implies 0.684 at 5 legs. So at the power table's ROI values
+the leg-level alternative **does not exist** for most of his legs, and the power simulation cannot be
+run as specified. The *statistic* and the *null* are fine; the alternative, the power simulation and
+the "ROI" framing break.
+
+**Adopted:** SECONDARY-A uses the log-odds shift logit q = logit p + δ, whose score is **Σ(y − p)** —
+well-defined at every p and the natural parameterisation of pick skill. **SECONDARY-A's power is
+reported in δ, never in ROI.** The ticket-level primary keeps constant-ROI framing, since p_ticket
+(0.15–0.37) satisfies the domain.
+
+**Knock-on, not previously noted: the PRIMARY's power statement inherits the same limit for cohort
+SINGLES priced above 1/(1+r)** (e.g. any single above 0.667 at r=+50%). The primary's test at r=0 is
+unaffected and remains valid; only the ~+50%-ROI power claim is undefined for those markets, and the
+power re-verification must report how many cohort markets fall outside the domain.
+
+**CORRECTION 2 — the 17.7× SNR figure is withdrawn. The real gain is ~1.0–1.3×.** The figure held
+leg ROI and ticket ROI at the same value, but five +10% legs compound to **+61%** at ticket level, so
+it compared the leg test against a ticket test handicapped to a much smaller effect. Recomputed
+under the natural mapping (leg ROI fixed, ticket ROI = (1+r)^L − 1, +10% per leg):
+
+    ticket  L   leg p    ticket ROI   SNR ratio   n-equivalent
+     0.50   3   0.794      +33.1%       1.03x        1.05x
+     0.30   4   0.740      +46.4%       1.11x        1.23x
+     0.15   5   0.684      +61.1%       1.28x        1.65x
+     0.37   5   0.820      +61.1%       1.02x        1.04x
+
+(The withdrawn mapping gives 7.84× on the 15¢/5-leg row; 17.7× needs still heavier favourites.)
+
+**The decision to score at leg level is UNCHANGED, but its justification is corrected.** Leg level is
+not adopted for an SNR multiple — that gain is marginal, and on the 37¢/5-leg shape it is ~nothing.
+It is adopted because: (1) every leg settles even when the ticket loses, removing the dependence on
+rare hits that gave the selection period an effective n of ~2; (2) it carries no self-impact, since
+he trades the combo and not the legs; (3) it is directly actionable — if legs beat their prices the
+executable trade is the legs; and (4) **SECONDARY-B is only computable at leg level at all**, because
+combo markets close ~3.5 minutes after the fill. Any claim that "the primary is nearly uninformative"
+is withdrawn with the 17.7×.
+
+**Debate closed for real.** No further amendment before the single simultaneous look.
