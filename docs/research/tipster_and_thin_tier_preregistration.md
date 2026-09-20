@@ -102,6 +102,51 @@ outcome-blindness is attested only for the analyst, not the account holder — t
 outcome-blind by construction (quotes only) and pinned before the look, which is the best available
 mitigation, not a perfect one.
 
+### #4 AMENDMENT ROUND 2 (2026-09-20) — structural finding + endpoint hardening
+
+**STRUCTURAL: combo markets are RFQ, not order books, and CANNOT BE EXITED (defender, measured).**
+Ten traded settled combos each have exactly one candle (their trade hour) and zero two-sided quote
+candles. The cause is stronger than a thin quote stream — the market shuts minutes after the fill:
+
+    open_time  2026-09-20T16:43:36Z
+    close_time 2026-09-20T16:52:26Z    <- 9 minutes of market life
+    expiration 2026-10-04T14:10:00Z    <- settles two weeks later
+
+Consequences, pinned: (i) ticket-level CLV is **undefined**, not merely noisy — there is no market
+open at match start; (ii) every parlay is held to settlement **by construction**, so #4's "exited
+before settlement, excluded and counted" branch reads zero for parlays; (iii) **this permanently
+retires any "sell the overpriced parlay" or parlay-exit strategy** — there is no resting book and no
+open market to sell into. Do not re-propose it.
+
+**Endpoint hardening (critic round 2, adopted):**
+1. **Pin the ACTION, not just the label.** A positive secondary under a failed primary licenses
+   *continuing the log at unchanged stake* and nothing else — explicitly **not** a size increase, and
+   not a new strategy. Gaming happens at the stake, not the wording.
+2. **One SIMULTANEOUS look across all three endpoints**, at the primary's trigger (60th cohort ticket
+   settles, or 2026-11-30). SECONDARY-A accumulates far faster than the primary — a 5-leg ticket
+   yields 5 observations as its legs settle, regardless of the ticket — so an unshared look would
+   reinstate optional stopping through the secondary.
+3. **SECONDARY-A clusters, never drops.** Use every leg; cluster the bootstrap by connected component
+   AND by ticket. (Connected components were the *primary's* fallback for an infeasible leg-level
+   null; at leg level the null IS feasible, and dropping to one ticket per component would discard
+   the power gain that motivated the statistic.)
+4. **PRECONDITION for SECONDARY-B's placebo control:** it requires a recorded publication/observation
+   timestamp per pick. If the user does not log when each pick was seen, the pre-publication placebo
+   window cannot be constructed and SECONDARY-B falls back to the matched-control arm alone, with
+   reduced protection against follower-flow contamination. Stated now, not discovered at the look.
+
+**Resolving power (defender, measured; ranking robust, absolute numbers are order-of-magnitude).**
+Per leg, drift-vs-outcome SNR ratio is φ·√(p(1−p))/σ_clv, giving SECONDARY-B roughly 2–4× SECONDARY-A
+at φ=0.5 — but only over the portion of edge the market absorbs before start. **If the two disagree,
+the gap estimates φ; it is not a contradiction.** Leg-level vs ticket-level outcome SNR per ticket at
++10%/leg: L=3 @50¢ → 1.4×; L=4 @30¢ → 3.1×; L=5 @15¢ → **17.7× (312× in n)**. A five-leg longshot
+ticket is nearly always zero at ticket level while its legs each carry real information — which is
+precisely the shape of this tipster's book.
+
+**CAVEAT, carried deliberately:** σ_clv = 6.03¢ comes from 49 thin-tier singles at a 3h lead using a
+rough start detector, not the pinned one. Treat the implied MDE (~5–11% ROI at ~200 legs for
+φ = 0.5–0.25, against the primary's ~+50%) as order-of-magnitude only.
+
 ---
 ## #1 — Thin-tier tennis singles: favourite-longshot calibration at executable prices
 
