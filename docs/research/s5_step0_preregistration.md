@@ -243,10 +243,40 @@ near miss and it is not an artifact of the uncertainty band.
 9.28%/yr bar). The perp-vs-perp structure now FAILS its historical reconstruction over Jun–Aug.
 Nothing in the S5 perps thread is licensed for forward work.
 
-**Stated assumption (from the run, carried):** the candle-vs-published bias measured on the September
-test hours is stationary across Jun–Aug. This is the load-bearing assumption of the whole
-reconstruction; it is not tested by the reconstruction itself. A FAIL is the outcome least sensitive
-to it — the bias would have to be mis-measured by more than the entire ±5.4%/yr band, in the
-favourable direction, in all three months, to flip the verdict.
+### Critic review (tdunn-b0, adjudicated 2026-09-20) — verdict upheld, three claims sharpened
+
+**August does NOT clear — claim withdrawn.** On point estimates **all four windows miss**: Jun +5.89,
+Jul +12.21, **Aug +0.99**, JunAug +6.38. August "clears" only when handed the full +5.40pp favourable
+adjustment against the loosest of the three bounds — and that bound is loosest precisely because
+Kalshi funding was highest in August. Per the earlier s5 work, Kalshi BTC ran **16.26%/yr after the
+W34 rally against a 4.14%/yr pre-rally baseline**, so August is the momentum transient, not the
+representative month. There is no reading in which it supports continuing.
+
+**Stated assumption (load-bearing, untested by the reconstruction):** the candle-vs-published bias
+measured on the September test hours is stationary across Jun–Aug. **"Least sensitive to it" was too
+strong and is withdrawn.** The precise sensitivity, which is what belongs beside the verdict:
+
+- Flipping to INCONCLUSIVE needs a summer bias **≥ +6.38 %/yr**. The band's upper edge is **+5.40**,
+  so **the FAIL survives by 0.98pp — an 18% wider upper edge would flip it.** The mechanism is
+  plausible: the band was calibrated on calm September hours, while Jun–Aug contains the +22% W34
+  week, and candle-close-versus-mid bias is exactly what trending, one-sided flow distorts.
+- What actually carries the verdict is BTC's own measurement, not the alt band: **+6.38 is 19× BTC's
+  measured test-hour bias (+0.33)**. Correcting with BTC's own bias instead leaves JunAug at +6.56
+  against a +0.51 bound — a **6.05pp miss**.
+- **PASS was never in play:** at the unfavourable edge JunAug is **+12.63** against +0.51.
+
+So the honest statement is: **the FAIL is overwhelming on the directly relevant measurement and
+survives the conservative alt-product band by ~1pp** — not that it is insensitive to stationarity.
+
+**The band-widening safeguard was inert here.** Widening lowers `lo` or raises `hi`, and PASS is
+judged at `x − lo` while FAIL is judged at `x − hi`, so it can only push toward INCONCLUSIVE — the
+argument is sound. But b_BTC = +0.33 sits inside [−5.73, +5.40], so it did no work, and the verdict
+rests entirely on the 16-product interval that carries the 1pp margin.
+
+**Invalid-hour exclusion: COMPLIANT, verified.** The critic flagged BNB (0.833) and PAU (0.333) as
+contaminating the band set. They did not — the run measured 21 products and used 16; all five above
+the 10% cap (BNB 0.833, PAU 0.333, AVE 0.208, BCP 0.125, DOP 0.125) were excluded, and every product
+at or under the cap was kept. `band_products_invalid_hour_share` reports all 21 for transparency and
+is not the band set; `band_products_used` is.
 
 **Collector `cde_step0` can be stopped.** Its purpose was to license and calibrate P1; P1 has run.
