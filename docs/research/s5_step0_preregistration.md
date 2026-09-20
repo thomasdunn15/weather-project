@@ -214,3 +214,39 @@ same candle-style inputs used for history (never the live index). PASS if the pa
 holds at the band's unfavourable edge (every span at CDE_span − lo); FAIL if it fails at the
 favourable edge (every span at CDE_span − hi); else INCONCLUSIVE.
 Dollar ceiling even on PASS: ~$100–300/yr, and it needs two new derivatives accounts.
+
+## P1 RESULT (2026-09-20) — **FAIL**, governing run 48h, status FINAL
+
+Step 0 licensed P1 (24h interim and 48h primary both SPOT-OK; winning fit align=before, w=0.4,
+k=0.04217 ≈ 1/24 matching Coinbase's documented divisor, soft, test_rmse 4.07e-06, beats both nulls).
+Reconstruction of Jun–Aug 2026 CDE funding from 1-minute candles, `history_inputs_sha256`
+`ab36e9fbdc1eb0e7e564432e7e78e78fea8cee5192657dbf7c4c7552bfce9bb0`:
+
+    window    measured    bound     miss | at favourable band edge  passes?
+    Jun          +5.30    -0.59    +5.89 |                  -0.10      NO
+    Jul          +8.70    -3.51   +12.21 |                  +3.30      NO
+    Aug          +6.49    +5.50    +0.99 |                  +1.09      yes
+    JunAug       +6.89    +0.51    +6.38 |                  +1.49      NO
+
+Measurement band (prediction interval, 16 alt products, widened to include BTC's own test-hour bias
+of +0.33): **[−5.73, +5.40] %/yr**. Pooled bias −0.17 %/yr. Invalid-hour fraction 0.6–1.6% per
+window, all well under the 10% cap.
+
+**The FAIL is decisive, not marginal.** The pre-registered rule returns FAIL only when the trade
+fails *even at the favourable edge of the measurement band* — i.e. granting the most generous
+reading of every source of reconstruction error. August alone clears there; June and July miss by
+large margins, and the governing JunAug window still misses by 0.98 %/yr. At the point estimate CDE
+funding would have to be **6.38 %/yr cheaper** for this structure to clear its bar. That is not a
+near miss and it is not an artifact of the uncertainty band.
+
+**Both perps structures are now closed.** The ETF structure FAILED 2026-09-16 (7.94%/yr carry vs a
+9.28%/yr bar). The perp-vs-perp structure now FAILS its historical reconstruction over Jun–Aug.
+Nothing in the S5 perps thread is licensed for forward work.
+
+**Stated assumption (from the run, carried):** the candle-vs-published bias measured on the September
+test hours is stationary across Jun–Aug. This is the load-bearing assumption of the whole
+reconstruction; it is not tested by the reconstruction itself. A FAIL is the outcome least sensitive
+to it — the bias would have to be mis-measured by more than the entire ±5.4%/yr band, in the
+favourable direction, in all three months, to flip the verdict.
+
+**Collector `cde_step0` can be stopped.** Its purpose was to license and calibrate P1; P1 has run.
