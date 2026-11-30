@@ -131,6 +131,7 @@ def main():
     import json
     n_inserted = 0
     n_failed = 0
+    n_skipped = 0
     first_error = None
     with get_connection() as conn, conn.cursor() as cur:
         for i, m in enumerate(markets, 1):
@@ -142,7 +143,19 @@ def main():
             # and today's brackets go stale at decision time. Only ladders for
             # yesterday onward can still move.
             parsed_td = _parse_polymarket_slug(slug)
-            if parsed_td and parsed_td[2] < (now.date() - timedelta(days=1)):
+            if parsed_td is None:
+                # Slug shapes we cannot map to a station/bracket. As of 2026-11-30
+                # that is 81 of 255 active tc-temp markets: monthly ladders
+                # (tc-temp-sjc-dec-lt40, no date), plus series we never added —
+                # tc-temp-phlhigh (Philadelphia) and tc-temp-nyclow (NYC lows).
+                # Skipping BEFORE the pace+BBO call matters twice over: no
+                # contracts row means the price insert violates prices_ticker_fkey
+                # and the whole batch is ONE transaction, which silently killed the
+                # PM feed 10-03..11-30; and fetching quotes we then discard was
+                # 81 of 201 calls, pushing the run past its 5-minute cron slot.
+                n_skipped += 1
+                continue
+            if parsed_td[2] < (now.date() - timedelta(days=1)):
                 continue
             # The gateway rate-limits (429) at roughly 20 req/s and the client
             # has no throttle: 2026-09-13..16 every run lost 115 of 120 quotes
@@ -178,13 +191,10 @@ def main():
             no_ask_c = (100 - yes_bid_c) if yes_bid_c is not None else None
             last_c = cents_or_none(last_trade)
 
-            # Upsert the contract first to satisfy the FK. Polymarket lists
-            # new tickers daily; without this the snapshot crashes the first
-            # time a brand-new ticker shows up.
-            parsed = _parse_polymarket_slug(slug)
-            if parsed:
-                station_id, series, td_, bt, sl, sh = parsed
-                cur.execute(UPSERT_CONTRACT_SQL, (slug, series, station_id, td_, sl, sh, bt))
+            # Upsert the contract first to satisfy the FK: Polymarket lists new
+            # tickers daily. Unparseable slugs already skipped in the pre-filter.
+            station_id, series, td_, bt, sl, sh = parsed_td
+            cur.execute(UPSERT_CONTRACT_SQL, (slug, series, station_id, td_, sl, sh, bt))
             cur.execute(
                 INSERT_PRICE_SQL,
                 (slug, now, yes_bid_c, yes_ask_c, no_bid_c, no_ask_c,
@@ -194,7 +204,7 @@ def main():
             if i % 50 == 0:
                 print(f"  [{i}/{len(markets)}] {slug[:50]:<50} bid={yes_bid_c} ask={yes_ask_c}", flush=True)
 
-    print(f"\nDone: {n_inserted} snapshots inserted, {n_failed} failed"
+    print(f"\nDone: {n_inserted} snapshots inserted, {n_skipped} unparseable skipped, {n_failed} failed"
           + (f"; first failure: {first_error}" if first_error else ""))
 
 

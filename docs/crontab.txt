@@ -48,11 +48,17 @@
 # "what's the realistic fill we'd achieve at each level?"
 1-59/5 * * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/snapshot_kalshi_orderbook.py >> /var/log/weather/orderbook_snapshot.log 2>&1
 
-# Polymarket US price snapshots: every 5 minutes (offset by 2 min to spread API load)
+# Polymarket US price snapshots: every 15 minutes at :02/:17/:32/:47.
 # Polymarket has NO historical price endpoint, so forward-snapshotting is the only way
 # to build price history for these markets. Pulls all active climate markets + recently
 # closed (last 7 days) for settlement_px on resolved contracts.
-2-59/5 * * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/snapshot_polymarket_prices.py >> /var/log/weather/polymarket_snapshot.log 2>&1
+# WAS every 5 min; moved to 15 on 2026-11-30 because a full pass now takes ~293s against
+# a 300s slot (120 live brackets x 0.3s pacing + latency), so 5-min runs overlapped and
+# the two copies halved each other's effective pacing into 429s. 15 min still clears
+# live_trade_polymarket's MAX_QUOTE_AGE_MIN=30 with margin: the :32 run lands ~10 min
+# before the 14:47 decision. We do not need 5-min PM granularity for a once-daily
+# decision — the intraday studies that wanted it came back NO-GO.
+2-59/15 * * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/snapshot_polymarket_prices.py >> /var/log/weather/polymarket_snapshot.log 2>&1
 
 # Polymarket US ORDERBOOK DEPTH snapshots: every 5 minutes (offset by 3 min to
 # spread API load past the price snapshot at :02 and the Kalshi orderbook at :01).
