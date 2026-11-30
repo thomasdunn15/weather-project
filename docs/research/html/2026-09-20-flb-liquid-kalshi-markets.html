@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Can the favourite-longshot fade give scalable edge in liquid Kalshi markets? (commodity ladders, crypto one-touch, index ranges)</title>
+<style>
+:root { --fg:#1a1a1a; --muted:#666; --accent:#0b8457; --border:#e2e2e2;
+  --bg:#fff; --code-bg:#f6f8fa; }
+* { box-sizing:border-box; }
+body { margin:0; background:#fafafa; color:var(--fg);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  line-height:1.65; font-size:16px; }
+.paper { max-width:820px; margin:48px auto; padding:56px 64px; background:var(--bg);
+  border:1px solid var(--border); border-radius:8px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+h1 { font-size:2rem; line-height:1.2; margin:0 0 .25em;
+  border-bottom:2px solid var(--fg); padding-bottom:.3em; }
+h2 { font-size:1.35rem; margin:1.8em 0 .6em;
+  border-bottom:1px solid var(--border); padding-bottom:.2em; }
+h3 { font-size:1.1rem; margin:1.4em 0 .5em; }
+em { color:var(--muted); }
+a { color:#0366d6; text-decoration:none; }
+a:hover { text-decoration:underline; }
+table { border-collapse:collapse; width:100%; margin:1.2em 0; font-size:.93rem; }
+th, td { border:1px solid var(--border); padding:8px 12px; text-align:left; }
+th { background:var(--code-bg); font-weight:600; }
+tr:nth-child(even) td { background:#fbfbfb; }
+code { font-family:"SF Mono",ui-monospace,Menlo,Consolas,monospace; font-size:.88em;
+  background:var(--code-bg); padding:.15em .4em; border-radius:4px; }
+pre { background:var(--code-bg); border:1px solid var(--border); border-radius:6px;
+  padding:14px 16px; overflow:auto; }
+pre code { background:none; padding:0; }
+blockquote { margin:1.2em 0; padding:.4em 1em; border-left:4px solid var(--accent);
+  background:#f7fbf9; color:var(--muted); }
+hr { border:none; border-top:1px solid var(--border); margin:2em 0; }
+@media print { body { background:#fff; }
+  .paper { border:none; box-shadow:none; margin:0; max-width:none; } }
+</style>
+</head>
+<body>
+<main class="paper">
+<h1 id="can-the-favourite-longshot-fade-give-scalable-edge-in-liquid-kalshi-markets-commodity-ladders-crypto-one-touch-index-ranges">Can the favourite-longshot fade give scalable edge in liquid Kalshi markets? (commodity ladders, crypto one-touch, index ranges)</h1>
+<p><em>2026-09-20 · status: final (critic + defender reviewed)</em></p>
+<h2 id="question">Question</h2>
+<p>The live Miami weather edge is real but book-capped (~500 contracts/signal). The operator asked whether
+medium/high-volume Kalshi markets can carry a scalable edge. Prior work (July 2026) killed every speed-based
+strategy for a retail participant and left one behavioural structure standing: the favourite-longshot bias (FLB)
+fade. Three leads were carried forward from that work and are tested here, event-level and net of fees:</p>
+<ul>
+<li><strong>T1 — daily commodity ladders</strong> (KXSILVERD, KXCOPPERD, KXGOLDD, KXNATGASD, KXBRENTD, KXWTI): fade &lt;30c
+  longshots (buy NO) / buy ≥50c favourites, hold to settlement.</li>
+<li><strong>T2 — monthly crypto one-touch</strong> (KX{BTC,ETH,SOL,XRP,DOGE,HYPE,BNB,ZEC}{MAX,MIN}MON): fade cheap
+  "will it ever touch X this month" contracts early in the month.</li>
+<li><strong>T3 — daily S&amp;P 500 / Nasdaq-100 close ladders</strong> (KXINX, KXNASDAQ100): a VIX-lognormal fair beats the
+  Kalshi quote by more than fees + spread.</li>
+</ul>
+<p>A critic agent and a defender agent reviewed the harness and the theses independently (their reports:
+<code>docs/research/critic_flb_liquid.md</code>, <code>docs/research/defender_flb_liquid.md</code>); this paper adjudicates.</p>
+<h2 id="tldr-verdict">TL;DR / Verdict</h2>
+<p><strong>No. None of the three leads gives a harvestable edge, let alone a scalable one — high confidence on the
+sign, medium on magnitude.</strong> Across ~14k commodity-ladder strikes (127 settlement days, Mar → Sep 2026),
+939 crypto one-touch strikes (8 months) and ~1.8k index strikes (48 days), realised outcomes match the Kalshi
+price to within the bid-ask spread: longshots are calibrated (or, at the extremes, <em>under</em>-priced), the
+market's Brier score beats a VIX-lognormal fair, and every taker line is ≤ 0. The only positive numbers are
+maker "ceilings" that assume a zero-fee fill at the far touch on every strike; the pre-registered
+walk-forward on the one t &gt; 2 cell failed on all three criteria, the defender's pre-registered fade test
+failed on its held-out half, and a strict fill rule shows the fills that actually arrive are the losers.
+The July "robust FLB" readings were one settlement day (commodities) and one month (one-touch) inside a
+window that has since reversed. Biggest caveat: five months of a calm-to-trending commodity tape and one
+crypto rally are not a full cycle — but that cuts against a premium-selling strategy, not for it.</p>
+<h2 id="methods-data">Methods &amp; Data</h2>
+<p><strong>Read-only, public API only.</strong> No DB writes, no live trading, no config change. Everything runs from the
+research worktree <code>~/wt-flb-liquid</code> (branch <code>research/flb-liquid-markets</code>, uncommitted).</p>
+<p><strong>Harness</strong> — <code>scripts/analysis/flb_liquid_backtest.py</code> (stdlib only, self-test included):</p>
+<ul>
+<li><code>pull --group {commodities,onetouch,index}</code> pages every settled market of each series from
+  <code>GET /markets?status=settled</code>, then fetches the market's candlesticks (1-min / hourly / daily by life
+  length) and caches one JSON record per market in <code>data/research/flb_liquid/&lt;SERIES&gt;.jsonl</code>
+  (<code>[end_ts, yes_bid_c, yes_ask_c, mean_trade_price, volume, open_interest]</code> per candle).</li>
+<li><code>run --group … --entry-frac f</code> takes, for each market, the <strong>last</strong> candle whose end timestamp is at or
+  before <code>open + f·life</code> with a two-sided book (no look-ahead; Kalshi candles carry the resting book
+  forward through idle periods, so a candle's close bid/ask is the live book at that instant). Mid &lt; 30c →
+  fade (buy NO); mid ≥ 50c → buy YES; 30–50c → no trade. Two fill models bracket reality: <strong>taker</strong> pays
+  the touch (NO at 100−yes_bid, YES at yes_ask) and the 7 % taker fee; <strong>maker</strong> rests at the far touch
+  (NO at 100−yes_ask, YES at yes_bid) and pays the series' maker fee. One contract per market. Fee =
+  rate·p·(1−p) per contract, continuous (Kalshi rounds per order, negligible at size).</li>
+<li><strong>Aggregation unit = event</strong> (one settlement day for a ladder, one coin-month for one-touch): P&amp;L is
+  summed across the strikes of an event and the t-statistic is on per-event sums. "By date" additionally
+  pools every series settling on the same calendar day, because metals and energies move together and
+  that is the true independent unit for a book that fades all of them.</li>
+<li><code>index-fair</code> prices each KXINX / KXNASDAQ100 strike with a zero-drift lognormal using the day's cash
+  open (Yahoo <code>^GSPC</code>/<code>^NDX</code>) and the VIX / VXN open scaled to a one-day sigma (× <code>sigma_mult</code>), takes the
+  Kalshi book at 13:45 UTC (15 min after the cash open), and trades when |fair − touch| &gt; <code>thr</code>.</li>
+</ul>
+<p><strong>Fees.</strong> Every series here reports <code>fee_type = quadratic</code>, <code>fee_multiplier = 1</code>. Kalshi's help-centre
+Fees article states the taker fee is ⌈0.07·C·P·(1−P)⌉ per order and that maker fees apply only "in some
+cases" (those series carry <code>fee_type = quadratic_with_maker_fees</code>, e.g. KXINXY, KXH100MON — none of the
+series tested). The harness therefore defaults to maker rate 0 and stresses 0.0175.</p>
+<p><strong>Data window — the binding constraint.</strong> Kalshi's public API retains only the trailing ≈9–10 weeks of
+settled markets. On 2026-09-20 the earliest retrievable settled close was <strong>2026-07-15 for every series</strong>;
+June one-touch markets that the July sync had recorded now return 404 on <code>/markets/{ticker}</code> and on
+candlesticks (only <code>/events</code> still lists their tickers). Consequences:</p>
+<table>
+<thead>
+<tr>
+<th>lead</th>
+<th>usable history</th>
+<th>independent units</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T1 commodities</td>
+<td>2026-07-15 → 09-17</td>
+<td>37 settlement days/series (KXWTI 47), 20–70 strikes each</td>
+</tr>
+<tr>
+<td>T2 one-touch</td>
+<td>July + August 2026 coin-months only (September NO-markets still open ⇒ the settled list for September is survivorship-biased toward early-closed YES touches; excluded)</td>
+<td>2 months × 16 series</td>
+</tr>
+<tr>
+<td>T3 index</td>
+<td>2026-07-15 → 09-18</td>
+<td>≈48 settlement days, 30 strikes each</td>
+</tr>
+</tbody>
+</table>
+<p>The "deep re-sync to 50–100 event-days" that the July paper asked for is therefore impossible from public
+data; 37 days is the ceiling, and it moves forward one day per day. Anything longer needs a forward
+collector.</p>
+<p><strong>Prior (July 2026) regime measurement, for reference</strong> (<code>flb_regime</code> table, mature-window implied vs
+realised, one week / one month of events):</p>
+<table>
+<thead>
+<tr>
+<th>series</th>
+<th>n</th>
+<th>&lt;30c longshot mass</th>
+<th>longshot overpricing (pp)</th>
+<th>verdict then</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KXBTCMAXMON</td>
+<td>15</td>
+<td>93 %</td>
+<td>+2.4</td>
+<td>weak</td>
+</tr>
+<tr>
+<td>KXBTCMINMON</td>
+<td>16</td>
+<td>69 %</td>
+<td>−11.2</td>
+<td>inverse</td>
+</tr>
+<tr>
+<td>KXSOLMAXMON</td>
+<td>15</td>
+<td>87 %</td>
+<td>+6.2</td>
+<td>present</td>
+</tr>
+<tr>
+<td>KXXRPMAXMON</td>
+<td>15</td>
+<td>87 %</td>
+<td>+8.8</td>
+<td>present</td>
+</tr>
+<tr>
+<td>KXSILVERD</td>
+<td>40</td>
+<td>40 %</td>
+<td>+8.4</td>
+<td>present</td>
+</tr>
+<tr>
+<td>KXCOPPERD</td>
+<td>40</td>
+<td>75 %</td>
+<td>+9.4</td>
+<td>present</td>
+</tr>
+<tr>
+<td>KXGOLDD</td>
+<td>40</td>
+<td>45 %</td>
+<td>+6.0</td>
+<td>present</td>
+</tr>
+<tr>
+<td>KXNATGASD</td>
+<td>40</td>
+<td>42 %</td>
+<td>+18.1</td>
+<td>present</td>
+</tr>
+<tr>
+<td>KXBRENTD</td>
+<td>40</td>
+<td>10 %</td>
+<td>+16.6</td>
+<td>present</td>
+</tr>
+</tbody>
+</table>
+<p>Note the July memory summary ("robust one-touch FLB") overstated this: BTC was weak, BTC-min inverse, and
+each number rests on ≈15 strikes of essentially one month.</p>
+<h2 id="internal-findings">Internal Findings</h2>
+<h3 id="liquidity-structure-public-markets-settled-2026-07-15-09-18-volume-contracts">Liquidity structure (public <code>/markets</code>, settled, 2026-07-15 → 09-18; volume = contracts)</h3>
+<table>
+<thead>
+<tr>
+<th>series</th>
+<th>settled mkts</th>
+<th>events</th>
+<th>strikes/event</th>
+<th>median vol/strike</th>
+<th>median vol/event</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>KXSILVERD</td>
+<td>1,498</td>
+<td>37</td>
+<td>40</td>
+<td>353</td>
+<td>59,738</td>
+</tr>
+<tr>
+<td>KXCOPPERD</td>
+<td>1,868</td>
+<td>37</td>
+<td>50</td>
+<td>224</td>
+<td>54,323</td>
+</tr>
+<tr>
+<td>KXGOLDD</td>
+<td>1,500</td>
+<td>37</td>
+<td>40</td>
+<td>901</td>
+<td>157,637</td>
+</tr>
+<tr>
+<td>KXNATGASD</td>
+<td>2,910</td>
+<td>37</td>
+<td>70</td>
+<td>219</td>
+<td>86,917</td>
+</tr>
+<tr>
+<td>KXBRENTD</td>
+<td>910</td>
+<td>37</td>
+<td>20</td>
+<td>3,414</td>
+<td>120,026</td>
+</tr>
+<tr>
+<td>KXWTI</td>
+<td>1,490</td>
+<td>47</td>
+<td>30</td>
+<td>6,765</td>
+<td>536,964</td>
+</tr>
+<tr>
+<td>KXINX (S&amp;P daily)</td>
+<td>1,440</td>
+<td>48</td>
+<td>30</td>
+<td><strong>0</strong></td>
+<td>38,927</td>
+</tr>
+<tr>
+<td>KXNASDAQ100</td>
+<td>1,440</td>
+<td>48</td>
+<td>30</td>
+<td><strong>0</strong></td>
+<td>11,738</td>
+</tr>
+<tr>
+<td>KXINXU (S&amp;P hourly)</td>
+<td>2,400+</td>
+<td>40/wk</td>
+<td>60</td>
+<td>4</td>
+<td>93,110</td>
+</tr>
+<tr>
+<td>KXBTCD (BTC hourly)</td>
+<td>2,400+</td>
+<td>13/day</td>
+<td>188</td>
+<td>0</td>
+<td>972,242</td>
+</tr>
+<tr>
+<td>KXBTCMAXMON single strike (Aug, 70k)</td>
+<td>—</td>
+<td>—</td>
+<td>—</td>
+<td>736,268</td>
+<td>OI 297k</td>
+</tr>
+<tr>
+<td>KXHIGHMIA (live Miami, baseline)</td>
+<td>200</td>
+<td>34</td>
+<td>6</td>
+<td>24,591</td>
+<td>152,480</td>
+</tr>
+</tbody>
+</table>
+<p>The index-ladder volume is in the <strong>hourly</strong> and up/down markets (speed products, already classed
+HFT-gated), not in the daily close ladder: the daily ladder's median strike never trades. The one-touch
+crypto strikes are the only genuinely deep books in the set.</p>
+<h3 id="t2-monthly-crypto-one-touch-calibrated-not-overpriced-jan-aug-2026-16-series-91-coin-months">T2 — monthly crypto one-touch: calibrated, not overpriced (Jan → Aug 2026, 16 series, 91 coin-months)</h3>
+<p>The <code>/historical/markets</code> endpoint (found by the critic) extends the one-touch sample from 2 to 8 elapsed
+months. Entry is a <strong>fixed calendar day</strong> after listing (day 2 / day 7), never a fraction of each market's
+own life: one-touch YES markets close at the touch, so "half-life" entries sit inside the run-up to the
+touch and manufacture a spurious 100 %-win favourite result (+22c/contract at frac 0.5 → −22c at day 3).
+Strikes with no YES bid are excluded (<code>--min-bid 1</code>): a maker "fill" on a strike nobody bids is fiction.</p>
+<table>
+<thead>
+<tr>
+<th>entry</th>
+<th>fades</th>
+<th>coin-months</th>
+<th>implied touch %</th>
+<th>realised touch %</th>
+<th>win %</th>
+<th>taker ¢/ct</th>
+<th>maker ¢/ct (fee 0)</th>
+<th>per-month taker mean / sd / t</th>
+<th>per-month maker mean / sd / t</th>
+<th>worst month</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>day 2</td>
+<td>396</td>
+<td>91</td>
+<td>10.4</td>
+<td>11.6</td>
+<td>88.4</td>
+<td>−3.07</td>
+<td>+0.03</td>
+<td>−152 / 776 / −0.55</td>
+<td>+2 / 762 / 0.01</td>
+<td>−1,964 ¢ (Aug)</td>
+</tr>
+<tr>
+<td>day 7</td>
+<td>328</td>
+<td>84</td>
+<td>10.2</td>
+<td>9.8</td>
+<td>90.2</td>
+<td>−1.73</td>
+<td>+2.20</td>
+<td>−71 / 610 / −0.33</td>
+<td>+90 / 628 / 0.41</td>
+<td>−1,545 ¢ (Aug)</td>
+</tr>
+</tbody>
+</table>
+<p>Per calendar month (day-2 entry, 1 contract per faded strike): Jan −273, Feb +95, Mar +401, Apr +139,
+May −123, Jun −6, Jul +518, <strong>Aug −1,964</strong> (24 of 60 fades lost as BTC/SOL/XRP rallied through their
+strikes). Seven months of premium ≈ one bad month. Calibration by implied bucket at day 2: 0–5c strikes
+touched 7.8 % of the time (implied 2.8 %) — the cheapest contracts are <strong>under</strong>-priced; 5–30c strikes are
+within ±3pp of implied. The favourite side (buy ≥50c YES) loses 15–22 ¢/contract (t −2.1 to −2.7).</p>
+<p>Reading: the July "one-touch FLB" was one month (June) of a series that, over eight months, is priced at
+or below the realised touch rate. There is no premium to sell; a seller collects ~1–3 ¢ a month per
+contract as maker and hands back a year of it in a trending month. The MAX/MIN split does not rescue it:
+MIN (downside-touch) fades are the profitable rows in most months, but Jan and Aug hit them too.</p>
+<h3 id="t3-index-close-ladders-vs-a-vix-lognormal-fair-the-book-is-sharper-jul-15-sep-18-48-days-each">T3 — index close ladders vs a VIX-lognormal fair: the book is sharper (Jul 15 → Sep 18, 48 days each)</h3>
+<p>The critic caught two defects in the first cut of <code>index-fair</code>: 1,344 of the 1,440 markets per series are
+25-point <strong>ranges</strong> (<code>strike_type = between</code>), which the first version priced as "above floor", and its
+"13:45Z" quote resolved to the 13:00Z pre-open candle while the fair used the 09:30 ET open. The corrected
+version prices <code>greater</code> / <code>less</code> / <code>between</code> properly, takes the Kalshi book at the <strong>14:00Z</strong> candle (the
+first hourly candle after the cash open) and the S&amp;P / Nasdaq-100 and VIX / VXN levels from the Yahoo
+30-minute bar opening at that same instant, and scales VIX to the remaining 6 hours of the session times
+<code>sigma_mult</code>. Brier score of the fair vs the market mid over every two-sided strike is the threshold-free
+statistic; trades fire when |fair − touch| &gt; <code>thr</code>.</p>
+<table>
+<thead>
+<tr>
+<th>σ-mult</th>
+<th>series</th>
+<th>strikes</th>
+<th>mean fair / mid / realised</th>
+<th>Brier fair</th>
+<th>Brier market</th>
+<th>thr 3c: trades, win %, taker ¢/ct, maker ¢/ct, per-day t (taker / maker)</th>
+<th>thr 6c: same</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>0.5</td>
+<td>KXINX</td>
+<td>851</td>
+<td>3.9 / 4.8 / 3.9</td>
+<td>0.0295</td>
+<td><strong>0.0288</strong></td>
+<td>45, 51 %, −1.9, +2.9, −0.30 / +0.48</td>
+<td>16, 56 %, −6.9, −2.3, −0.60 / −0.20</td>
+</tr>
+<tr>
+<td>0.5</td>
+<td>KXNASDAQ100</td>
+<td>913</td>
+<td>4.0 / 5.0 / 3.8</td>
+<td>0.0309</td>
+<td>0.0309</td>
+<td>20, 80 %, +5.6, +10.4, +0.67 / +1.24</td>
+<td>4, 100 %, +25.1, +30.8, n=4</td>
+</tr>
+<tr>
+<td>0.7</td>
+<td>KXINX</td>
+<td>851</td>
+<td>4.0 / 4.8 / 3.9</td>
+<td>0.0312</td>
+<td><strong>0.0288</strong></td>
+<td>74, 39 %, −8.9, −4.4, <strong>−2.50</strong> / −1.27</td>
+<td>34, 62 %, −7.2, −1.8, −0.92 / −0.23</td>
+</tr>
+<tr>
+<td>0.7</td>
+<td>KXNASDAQ100</td>
+<td>913</td>
+<td>4.0 / 5.0 / 3.8</td>
+<td>0.0321</td>
+<td><strong>0.0309</strong></td>
+<td>56, 68 %, −10.7, −5.8, <strong>−2.48</strong> / −1.33</td>
+<td>30, 77 %, −1.8, +3.0, −0.26 / +0.46</td>
+</tr>
+<tr>
+<td>0.9</td>
+<td>KXINX</td>
+<td>851</td>
+<td>4.0 / 4.8 / 3.9</td>
+<td>0.0324</td>
+<td><strong>0.0288</strong></td>
+<td>112, 39 %, −6.9, −2.7, <strong>−2.80</strong> / −1.10</td>
+<td>49, 61 %, −8.1, −2.6, −1.61 / −0.54</td>
+</tr>
+<tr>
+<td>0.9</td>
+<td>KXNASDAQ100</td>
+<td>913</td>
+<td>4.0 / 5.0 / 3.8</td>
+<td>0.0331</td>
+<td><strong>0.0309</strong></td>
+<td>91, 71 %, −9.3, −4.3, <strong>−3.39</strong> / −1.57</td>
+<td>53, 72 %, −7.9, −2.9, −1.66 / −0.61</td>
+</tr>
+</tbody>
+</table>
+<p>The market mid has the lower Brier score in 5 of 6 cells and ties the sixth. The only non-negative cells
+are at σ-mult 0.5 — chosen by looking at these same 48 days — and rest on 20–45 trades with t ≤ 1.2. The
+ladder as a whole is ~1c rich (mean mid 4.8–5.0c vs 3.8–3.9 % realised), i.e. a small favourite-longshot
+tilt that sits inside the 7 % taker fee at these prices. Liquidity confirms who quotes it: the median
+strike in these ladders never trades; the volume is in the hourly / up-down products, which are the
+speed markets already classed as HFT-gated. A retail VIX-lognormal does not beat an options market-maker's
+quote on a 6-hour window, and there is nothing to scale into even if it did.</p>
+<h3 id="pre-registration-t1-walk-forward-written-2026-09-20-1803z-before-any-marchjuly-commodity-candle-was-analysed">Pre-registration — T1 walk-forward (written 2026-09-20 18:03Z, before any March–July commodity candle was analysed)</h3>
+<p>On the live window (2026-07-15 → 09-17, four complete series) eight cells were examined: {fade, favourite}
+× entry_frac {0.5, 0.7} × {taker, maker}. The only cell above t = 2 is <strong>favourite / maker / 0.7</strong>
+(+3.07 ¢ per contract, per-day t = 2.51, 47 days). Taker in the same cell is +0.60 ¢ (t = 0.50). This is the
+in-sample pick. The disjoint test set is the <code>/historical/markets</code> window <strong>2026-03-22 → 07-14</strong> for the
+same series (≈ 60 settlement days each), which had not been pulled or looked at when this block was
+written. <strong>Pass</strong> = per-day maker mean &gt; 0 with t ≥ 2 on the test window <strong>and</strong> taker mean ≥ 0 (a maker
+edge that vanishes at the touch is spread capture, i.e. market-making, not mispricing) <strong>and</strong> worst
+test-window day &gt; −3 × mean day. Fade cells are not carried forward: they are ≤ 0 in every live-window
+cut. One look; no re-tuning of frac or thresholds on the test window.</p>
+<h3 id="t1-daily-commodity-ladders-live-window-2026-07-15-09-17-six-series-10246-settled-strikes-4647-settlement-days">T1 — daily commodity ladders, live window (2026-07-15 → 09-17, six series, 10,246 settled strikes, 46–47 settlement days)</h3>
+<p><code>entry_frac</code> 0.5 / 0.7 (≈ 03:00 / 10:00 ET on settlement day of a 36-hour market), <code>max_spread</code> 10c,
+<code>min_bid</code> 0 or 1, one contract per strike, pooled <strong>by calendar date</strong> across all six ladders.</p>
+<p>| side | frac | min bid | strikes | days | implied % | realised % | win % | taker ¢/ct | maker ¢/ct | per-day taker mean / sd / t | per-day maker mean / sd / t | worst day | losing days |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fade &lt;30c | 0.5 | 0 | 4,555 | 46 | 6.7 | 6.8 | 93.2 | −1.62 | +1.13 | −160 / 750 / −1.45 | +112 / 761 / 1.00 | −2,567 | 24 / 46 |
+| fade &lt;30c | 0.5 | 1 | 2,759 | 46 | 10.4 | 10.8 | 89.2 | −2.31 | +0.91 | −139 / 695 / −1.35 | +54 / 713 / 0.52 | −2,567 | 24 / 46 |
+| fade &lt;30c | 0.7 | 0 | 4,645 | 47 | 5.8 | 5.8 | 94.2 | −1.36 | +1.11 | −135 / 685 / −1.35 | +109 / 695 / 1.08 | −2,428 | 20 / 47 |
+| fade &lt;30c | 0.7 | 1 | 2,544 | 47 | 9.8 | 10.1 | 89.9 | −2.05 | +0.90 | −111 / 622 / −1.22 | +49 / 636 / 0.52 | −2,332 | 20 / 47 |
+| fav ≥50c | 0.5 | – | 4,155 | 47 | 87.1 | 87.7 | 87.7 | −1.09 | +1.69 | −97 / 985 / −0.67 | +150 / 979 / 1.05 | −2,758 | 21 / 47 |
+| fav ≥50c | 0.7 | – | 4,155 | 47 | 88.6 | 90.0 | 90.0 | −0.19 | +2.47 | −17 / 758 / −0.15 | +218 / 762 / <strong>1.96</strong> | −2,093 | 20 / 47 |</p>
+<p><strong>The longshots are not overpriced.</strong> Realised hit rates equal implied to within 0.5pp in every fade cell
+(6.7 → 6.8, 9.8 → 10.1). The July "+6–18pp overpricing" per series was one settlement day each, inside this
+window. Only the sub-10c slice shows a residual tilt (implied 4.5 %, realised 3.6 %, n = 1,572): there the
+maker ceiling earns +2.1 ¢/ct (t 1.86) by collecting a 1–4c gain 96 % of the time, and the taker still
+loses (−0.4 ¢). The fade is negative as a taker in every cell and the "maker" line is spread capture, not
+mispricing: with the 1.75 % maker-fee stress and a 1c-worse fill it is −0.26 ¢/ct.</p>
+<p>Per series at 0.7 / min-bid 1 (taker, maker ¢/ct): fade — copper +1.1 / +3.9, natgas −0.7 / +3.2, silver
+−1.8 / +1.1, gold −1.6 / +0.9, brent −4.4 / −1.8, WTI −6.1 / −4.0; favourite — WTI +2.6 / +4.6, silver
++0.2 / +3.2, brent +0.6 / +3.4, gold −0.5 / +1.9, copper −1.3 / +0.9, natgas −4.0 / +0.1. No series is
+positive as a taker on both sides; the metals' maker rows are the 1–3c spread.</p>
+<p><strong>Favourites are the one cell above t ≈ 2 — and it is the eighth look.</strong> Buying ≥50c YES at 0.7 of life
+as a maker (rest at the bid, zero fee, 100 % fill) earns +2.47 ¢/ct, per-day t 1.96 over 47 days;
++1.31 ¢ (t 1.05) under the fee + slippage stress; the same trade as a taker is −0.19 ¢ (t −0.15).
+Split-half on the live window: first 23 days +352 ¢/day (t 2.37), last 24 days +101 ¢/day (t 0.62).
+Fill reality: only 15 % of favourite entry hours contain any trade printing at or below the bid
+(median 93 contracts when they do), so the assumed fill happens on roughly one strike in seven.
+The verdict on this cell is deferred to the pre-registered March–July test above; on the live window it is
+consistent with spread capture at a modest fraction of the modelled size.</p>
+<p><strong>Capacity (ceiling arithmetic, live window, 25 % participation in post-entry volume on the traded
+strikes).</strong> Favourite cell: ≈ 69k contracts/day across the six ladders → ≈ $1.7k/day <em>at the ceiling
+edge and 100 % fill</em>; at the observed 15 % fill share ≈ $260/day. Fade &lt;30c: ≈ 50k contracts/day →
+≈ $470/day at the ceiling, ≈ $0 after the fee/slippage stress. Fade &lt;10c: ≈ 15k contracts/day →
+≈ $310/day at the ceiling. For scale, the Miami weather book is ~500 contracts/signal. The ladders are
+bigger than Miami, but the per-contract number being multiplied is a spread, and the worst day in every
+cell is 10–20 average days.</p>
+<h3 id="t1-pre-registered-walk-forward-result-one-look-2026-03-22-07-14-silver-copper-brent-wti-8335-strikes-80-settlement-days">T1 — pre-registered walk-forward result (one look, 2026-03-22 → 07-14, silver / copper / brent / WTI, 8,335 strikes, 80 settlement days)</h3>
+<table>
+<thead>
+<tr>
+<th>criterion</th>
+<th>required</th>
+<th>observed</th>
+<th>result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>(i) maker per-day mean &gt; 0 and t ≥ 2</td>
+<td>—</td>
+<td>+47 ¢/day, sd 512, <strong>t = 0.82</strong> (+1.18 ¢/ct, 3,180 trades)</td>
+<td>fail</td>
+</tr>
+<tr>
+<td>(ii) taker per-day mean ≥ 0</td>
+<td>—</td>
+<td><strong>−87 ¢/day</strong>, t −1.58 (−2.18 ¢/ct)</td>
+<td>fail</td>
+</tr>
+<tr>
+<td>(iii) worst day &gt; −3 × mean day</td>
+<td>&gt; −141 ¢</td>
+<td><strong>−2,224 ¢</strong> (47 × the mean day); 35 of 80 days negative</td>
+<td>fail</td>
+</tr>
+</tbody>
+</table>
+<p><strong>FAIL on all three.</strong> Implied 87.6 % vs realised 87.4 %: favourites were not underpriced in March–July. With
+the maker-fee + 1c-slippage stress the maker line is +0.01 ¢/ct. Per series (taker / maker ¢/ct): silver
+−3.2 / +0.9, copper +0.3 / +3.1, brent −1.3 / +2.4, WTI −4.8 / −1.9.</p>
+<p><strong>Full window, exploratory (03-22 → 09-17, same four series, 127 settlement days, 14,211 strikes):</strong></p>
+<table>
+<thead>
+<tr>
+<th>cell (frac 0.7, min-bid 1)</th>
+<th>strikes</th>
+<th>implied %</th>
+<th>realised %</th>
+<th>taker ¢/ct (t)</th>
+<th>maker ¢/ct (t)</th>
+<th>maker Mar–Jul ¢/day (t)</th>
+<th>maker Jul–Sep ¢/day (t)</th>
+<th>worst maker day</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fade &lt;30c</td>
+<td>3,168</td>
+<td>10.0</td>
+<td>9.0</td>
+<td>−0.72 (−0.62)</td>
+<td>+2.16 (1.82)</td>
+<td>+86 (2.58)</td>
+<td>−2 (−0.03)</td>
+<td>−1,462</td>
+</tr>
+<tr>
+<td>fade &lt;10c</td>
+<td>1,916</td>
+<td>4.5</td>
+<td>3.0</td>
+<td>+0.23 (0.26)</td>
+<td>+2.55 (2.80)</td>
+<td>+39 (2.21)</td>
+<td>+42 (1.71)</td>
+<td>−1,112</td>
+</tr>
+<tr>
+<td>favourite ≥50c</td>
+<td>6,056</td>
+<td>88.8</td>
+<td>89.7</td>
+<td>−0.86 (−0.94)</td>
+<td>+2.06 (2.17)</td>
+<td>+50 (0.88)</td>
+<td>+184 (2.45)</td>
+<td>−2,224</td>
+</tr>
+</tbody>
+</table>
+<p>The picture is regime-dependent and fill-dependent. March–July is the window the July paper measured, and
+there the &lt;30c longshots really were ~1–3pp rich and the fade earned +86 ¢/day as a maker; from mid-July the
+same strikes were priced at or below their hit rate and the fade earned nothing. The one line positive in
+both halves is resting NO at the ask on <strong>sub-10c</strong> strikes: +2.5 ¢/ct at the ceiling (zero fee, 100 % fill),
++0.2 ¢ as a taker — a 1–4c spread collected 97 % of the time. The defender's strict fill rule (a resting
+order counts as filled only if a later candle prints at or through it) turns that cell to <strong>−41 ¢/day</strong>:
+the strikes that would have filled resolved YES 6.9 % of the time against 3.8 % implied, the ones that would
+not have filled resolved YES 0.0 %. That is adverse selection, and it is the whole of the maker line.</p>
+<h2 id="critic-defender-adjudication">Critic / defender adjudication</h2>
+<p>Both agents worked read-only on the same cache with their own scripts (<code>scripts/analysis/critic_flb.py</code>,
+<code>scripts/analysis/defender_flb.py</code>); their write-ups are in <code>docs/research/</code>. Points that changed this paper:</p>
+<ul>
+<li><strong>Critic, accepted:</strong> the first <code>index-fair</code> priced 93 % of KXINX strikes (25-point ranges) as "above
+  floor" and quoted them 30 minutes before the fair's own input — fixed above, and the corrected result is
+  the one reported. One-touch entries at a fraction of each market's own life are outcome-conditioned
+  (YES markets close at the touch) — replaced by fixed calendar-day entries. Maker fills on strikes with no
+  bid are fiction — <code>--min-bid 1</code> added. The July "+6–18pp" regime numbers were one settlement day per
+  series. <code>/historical/markets</code> exists and extends every window — used for T2 (8 months) and for the T1
+  walk-forward.</li>
+<li><strong>Defender, accepted:</strong> the fee semantics (maker fee 0 on <code>quadratic</code> series, per the Kalshi OpenAPI
+  spec) — the harness default stands. The pre-registered T1 fade test (18 selection days, 18 configs, one
+  held-out look) <strong>failed</strong> on the held-out 41 days: the selected config (0.7 / fade &lt;10c / taker) made
+  −59 ¢/day, t = −0.96, worst day −2,099 ¢; on a cache that had since grown to 56 held-out days it still
+  failed (−27 ¢/day, t = −0.59). Under the defender's strict fill rule (a resting NO counts as filled only if
+  a later candle prints at or above the resting price) the maker fade is <strong>−41 ¢/day</strong>, because fills are
+  adversely selected: strikes that would have filled resolved YES 6.9 % of the time against 3.8 % implied,
+  strikes that would not have filled resolved YES 0.0 %. Capacity is not the constraint (≈ 12.6k maker /
+  9.8k taker contracts per day pooled at the selected config) — the edge is.</li>
+<li><strong>Where they disagree, and the ruling:</strong> the defender reads the sub-10c and &gt;90c tilts (2.5 → 1.8 %,
+  97.3 → 98.3 %) as "FLB real but tiny"; the critic reads the same rows as the market maker's spread. On
+  this data they are the same thing: the tilt is smaller than the 1–4c spread plus the taker fee, and it
+  is only reachable by resting inside the maker's quote, where the fills that arrive are the ones that lose.
+  The defender's one-touch section used only the 2 live months (n = 2, inverse sign); the 8-month
+  historical result above supersedes it and reaches the same verdict without the "one regime draw" caveat.</li>
+<li><strong>Process note.</strong> The historical pull appended older records to the shared cache while the defender's
+  split was running, moving its "first 18 dates" boundary; the defender froze a snapshot
+  (<code>data/research/flb_liquid/defender_snapshot_20260920T1828Z.tgz</code>) and re-ran on both. This paper's live-window
+  tables filter on <code>close_ts ≥ 2026-07-14</code>, so they are unaffected; the walk-forward uses the disjoint
+  March–July slice by construction.</li>
+</ul>
+<h2 id="external-context">External Context</h2>
+<ul>
+<li><strong>FLB on Kalshi is real, category-wide, and shrinking.</strong> Bürgi, Deng &amp; Whelan, <em>Makers and Takers: The
+  Economics of the Kalshi Prediction Market</em> (2025, transaction data 2021 → Apr 2025, markets open ≥ 24 h
+  with ≥ $1,000 volume): buyers of contracts under 10c "lose over 60 percent of their money"; the
+  price-return coefficient is significant in every category including Financials (0.032) and Crypto (0.058),
+  but falls to 0.021 (p &lt; 0.1) in 2025 — "some evidence of a weakening". Makers out-earn takers, yet both
+  sides' returns show the same FLB pattern: being the maker does not by itself capture it. Markets open &lt; 24 h
+  (hourly crypto / index) are excluded, so the paper says nothing about the intraday ladders. [1]</li>
+<li><strong>The sign of the longshot return depends on the aggregation unit.</strong> Cardozo &amp; Rivero-Wildemauwe, <em>The
+  Favorite-Longshot Bias in Prediction Markets: Evidence from Polymarket</em> (Sep 2026): longshots lose 6.3c/$
+  equal-weighted but gain 4.1c/$ grouped by parent event; the bias is robust in Crypto and Politics, absent
+  in Sports, and in Finance "concentrated in the dollars invested rather than broadly distributed". The same
+  effect drives our tables: per-strike ¢/contract hides that a ladder's losses arrive on the same day. [2]</li>
+<li><strong>The counterparty on index, crypto and commodity ladders is a professional market maker.</strong> Kalshi's
+  April 2024 announcement names Susquehanna as committed to two-sided liquidity "starting with indices,
+  economics, crypto, FX" at 2–3c spreads and 100,000-contract depth; the Market-Maker Program grants reduced
+  fees and adjusted position limits for continuous two-sided quotes, and the Liquidity Provider Program pays
+  designated providers per incentivised series. [3][4][5] In our candles: 1–4c two-sided quotes on 92–100 %
+  of commodity strikes at 0.5–0.7 of life while only ~17 % of those candles contain a trade — a quote off
+  the settlement source (Pyth spot for KXSILVERD / KXNATGASD per <code>settlement_sources</code>), not resting retail.
+  Retail lottery demand does hit these books (78–79 % of ≤12c volume prints at or above mid), but the
+  maker has already priced it into the offer; what is left for a second seller is the tail.</li>
+<li><strong>Fees.</strong> Kalshi's Fees article: taker fee ⌈0.07·C·P·(1−P)⌉ per order; "in some cases, markets will have
+  maker fees" (0.25 × taker). The API series schema maps <code>quadratic</code> to the general table with no maker fee
+  and <code>quadratic_with_maker_fees</code> to the table plus maker fees. Every series tested is <code>quadratic</code>. [6][7]</li>
+<li><strong>Our own priors.</strong> July 2026 fast-market research (42 agents, 0/12 sources survived) and the intraday
+  latency / fair-value probes established that the market reprices public information at the first tick;
+  the one-touch and ladder results here extend that from "faster" to "structurally cheaper": the FLB-shaped
+  <em>price</em> the July regime tool found was not a harvestable <em>premium</em> once fees, fills and the tail are in.</li>
+</ul>
+<h2 id="limitations-threats-to-validity">Limitations &amp; Threats to Validity</h2>
+<ul>
+<li><strong>Window length.</strong> Live-API history is ≈ 9 weeks; the historical endpoint extends T1 to ≈ 100 settlement
+  days and T2 to 8 months. Neither contains a 2022-style commodity shock or a crypto crash; the tail the fade
+  is exposed to is <em>under</em>-sampled even so. The August 2026 crypto rally is one realisation of it.</li>
+<li><strong>Independent units.</strong> Metals and energies co-move; the "by date" pooling is the honest unit and the
+  per-series rows overstate n. Same-day silver × WTI taker P&amp;L correlation was −0.1 (critic), so energy and
+  metal ladders are roughly independent of each other; metal × metal is not yet measured.</li>
+<li><strong>Fill models bracket, they do not measure.</strong> Taker = pay the touch + 7 % fee (floor). Maker = fill at the
+  far touch, zero fee, 100 % fill (ceiling). Reality for a resting favourite bid: only 15 % of entry hours
+  show trades printing at or below the bid, median 93 contracts — the maker line should be read as an upper
+  bound on a small fraction of the assumed size, with adverse selection on top.</li>
+<li><strong>Multiplicity.</strong> Eight cells were examined on the live window; the single t &gt; 2 cell is what one expects
+  from eight draws. Its status rests entirely on the pre-registered March–July test.</li>
+<li><strong>T3's σ-mult is fitted in-sample</strong>; the Brier comparison is the threshold-free statistic and the market
+  wins it in 5 of 6 cells. Yahoo 30-minute bars cover only 60 days (from 07-22), so 5 index days are lost.</li>
+<li><strong>Candle semantics.</strong> Kalshi candles carry the resting book forward through idle periods (verified on
+  KXSILVERD by the critic), so a candle's close bid/ask is a live quote; the entry quote is the last candle
+  at or before the target, never a nearest-neighbour that could straddle it.</li>
+<li><strong>Volume figures are contracts (<code>volume_fp</code>), not dollars</strong>, and lifetime, not at-entry.</li>
+</ul>
+<h2 id="recommendation">Recommendation</h2>
+<ol>
+<li><strong>Do not build a fade or favourite harvester on Kalshi commodity, one-touch or index ladders.</strong> No cell
+   survives a realistic fill: takers lose in every cut, the maker lines are 1–3c of spread capture at t ≈ 1–2
+   with adversely selected fills, the pre-registered fade test failed, and one trending day or month
+   repays 7–20 average ones. Volume is not the binding constraint in these products; the price is right.</li>
+<li><strong>Retire the "one-touch FLB" and "daily-metals FLB" leads in memory.</strong> They were one-day / one-month
+   regime readings; on 8 months and 47 days they are calibrated. Record the <code>/historical/markets</code> endpoint
+   as the way to get history for any future Kalshi backtest (done in memory today).</li>
+<li><strong>Where scalable edge would have to come from, given this and July's results:</strong> not from a structural
+   premium retail can see on a professionally quoted ladder. The remaining evidence-backed lever is breadth
+   of the weather edge (more stations / venues where our forecast beats the settlement source), and any new
+   candidate should first pass the same screen used here — does the market's own Brier beat ours at the
+   hour we could trade? — before any harness is built. The only T1 residue worth a <em>cheap</em> live look is the
+   defender's 1-lot probe (rest 1 NO at the ask on the sub-10c strikes, ≈$65/day max risk, ~15 days) to
+   measure the real fill rate and adverse selection; it is a data probe, not a strategy, and the prior from
+   the strict-fill simulation is negative.</li>
+<li><strong>Config / strategy changes implied: none.</strong> Backlog line added for the retention gotcha so the
+   <code>expansion_scout sync</code> path is extended with <code>/historical/markets</code> if it is ever needed again.</li>
+</ol>
+<h2 id="sources">Sources</h2>
+<ol>
+<li>Bürgi, Deng &amp; Whelan, <em>Makers and Takers: The Economics of the Kalshi Prediction Market</em> (2025) — https://www.karlwhelan.com/Papers/Kalshi.pdf (verified against the PDF text by the critic agent).</li>
+<li>Cardozo &amp; Rivero-Wildemauwe, <em>The Favorite-Longshot Bias in Prediction Markets: Evidence from Polymarket</em> (Sep 2026) — https://arxiv.org/abs/2609.12878.</li>
+<li>Kalshi, <em>Liquid Prediction Markets are (finally) here</em> (Apr 2024, Susquehanna commitment) — https://news.kalshi.com/p/liquid-prediction-markets-are-finally-here.</li>
+<li>Kalshi Help Center, <em>How to become a market maker on Kalshi</em> — https://help.kalshi.com/en/articles/13823819-how-to-become-a-market-maker-on-kalshi.</li>
+<li>Kalshi Help Center, <em>Liquidity Provider Program</em> — https://help.kalshi.com/en/articles/15410219-liquidity-provider-program.</li>
+<li>Kalshi Help Center, <em>Fees</em> — https://help.kalshi.com/en/articles/13823805-fees (taker formula; "in some cases, markets will have maker fees").</li>
+<li>Kalshi API reference, <em>Get Series</em> schema (<code>fee_type</code>: quadratic / quadratic_with_maker_fees) — https://docs.kalshi.com/api-reference/market/get-series.md. The July-2026 fee-schedule PDF (https://kalshi.com/docs/kalshi-fee-schedule.pdf) returned HTTP 429 from this box.</li>
+<li>Andrew Courtney, <em>Maker/Taker Math on Kalshi</em> (Sep 2025) — https://whirligigbear.substack.com/p/makertaker-math-on-kalshi (fee parabola, MM-quote reading of a symmetric book).</li>
+<li>Internal: <code>scripts/analysis/flb_liquid_backtest.py</code> (<code>selftest</code>, <code>pull</code>, <code>pull --historical</code>, <code>run</code>, <code>index-fair</code>); cache <code>data/research/flb_liquid/*.jsonl</code>; pull logs <code>data/research/flb_liquid/pull_*.log</code>. Reviews: <code>docs/research/critic_flb_liquid.md</code> (+ <code>scripts/analysis/critic_flb.py</code>), <code>docs/research/defender_flb_liquid.md</code>. Prior regime numbers: <code>psql -d weather -c "SELECT * FROM flb_regime"</code> (July 2026). Public endpoints used: <code>GET /trade-api/v2/series?category=</code>, <code>/markets?series_ticker=&amp;status=settled</code>, <code>/series/{s}/markets/{t}/candlesticks</code>, <code>/historical/markets?series_ticker=</code>, <code>/historical/markets/{t}/candlesticks</code>, <code>/events?series_ticker=</code>; Yahoo Finance chart API (<code>^GSPC</code>, <code>^NDX</code>, <code>^VIX</code>, <code>^VXN</code>, 30-minute bars).</li>
+</ol>
+</main>
+</body>
+</html>

@@ -164,3 +164,4 @@ strategy); and a first-open entrance-animation fix. Deferred (not built):
   Brier) is the bigger analytics item already noted in the frontend plan above.
 - **Paper-vs-live divergence + fill-quality monitor** — still open from the
   frontend-optimization plan; out of scope for this display pass.
+- 2026-09-20 [research] FLB liquid-ladder study (docs/research/md/2026-09-20-flb-liquid-kalshi-markets.md): NO-GO on commodity/one-touch/index fades. Kalshi /markets retains only ~9–10 weeks; if expansion_scout sync is ever needed for history, page /historical/markets + /historical/markets/{t}/candlesticks (plain keys) — see scripts/analysis/flb_liquid_backtest.py pull --historical.
