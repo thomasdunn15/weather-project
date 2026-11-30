@@ -304,3 +304,11 @@ class TestPlaceWithGuaranteedFill:
             client, primary_post_only=True, sleep=lambda _s: None, **self.BASE)
         assert status == "placed" and koid == "AFTER_RETRY"
         assert len(client.calls) == 3   # two 429s + success, all on the maker order
+
+
+def test_max_drawdown_is_peak_to_trough_not_lifetime_net():
+    # +2200 then -2350: lifetime net is only -150, drawdown is 2350.
+    assert live_trade.max_drawdown_cents([220000, -100000, -135000]) == 235000
+    assert live_trade.max_drawdown_cents([-500, 300, -900]) == 1100  # peak starts at 0
+    assert live_trade.max_drawdown_cents([100, 200]) == 0
+    assert live_trade.max_drawdown_cents([]) == 0

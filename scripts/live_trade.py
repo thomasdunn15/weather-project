@@ -16,10 +16,11 @@ USAGE:
 Risk controls (ALL must pass before ANY order is placed for that city):
     - halt/ALL not present (aggregate halt)
     - halt/<city> not present (per-city halt)
-    - cumulative cross-city realized P&L > -$AGGREGATE_CUMULATIVE_KILL
-    - cumulative per-city realized P&L > -$CUMULATIVE_KILL_<city>
-    - today's realized P&L (cross-city) > -$AGGREGATE_DAILY_LOSS_LIMIT
-    - today's realized P&L (per-city) > -$DAILY_LOSS_LIMIT_<city>
+    - max drawdown from peak since DRAWDOWN_SINCE (cross-city) < $AGGREGATE_CUMULATIVE_KILL
+    - max drawdown from peak since DRAWDOWN_SINCE (per-city) < $CUMULATIVE_KILL_<city>
+    - yesterday's settled P&L (cross-city) > -$AGGREGATE_DAILY_LOSS_LIMIT
+    - yesterday's settled P&L (per-city) > -$DAILY_LOSS_LIMIT_<city>
+      (fails closed if yesterday has fills the reconcile hasn't settled yet)
     - today's stake deployed (per-city) < DAILY_STAKE_BUDGET_<city>
     - per-trade stake < PER_TRADE_STAKE_CAP_<city>
     - rolling 4-week avg spread on filtered trades < SPREAD_REGIME_MAX_CENTS
@@ -305,6 +306,11 @@ AGGREGATE_DAILY_LOSS_LIMIT_DOLLARS = 150.0    # Miami-only book (2026-08-17): ma
 AGGREGATE_CUMULATIVE_KILL_DOLLARS = 500.0     # limits. Redundant with the per-city check by design —
                                               # tightened from 650/2125 so a future re-activation
                                               # cannot silently inherit a 4-city risk envelope.
+# The cumulative kills measure drawdown from the P&L peak on/after this date, not
+# lifetime net (lifetime net let August's +$2.2k hide September's -$2.35k bleed).
+# Moving it forward is the deliberate "re-arm after re-funding" step — clear the
+# halt files at the same time. See docs/decisions/2026-11-30-kalshi-risk-brakes.md.
+DRAWDOWN_SINCE = date(2026, 12, 1)
 SPREAD_REGIME_MAX_CENTS = 5.0
 
 # Execution: how aggressive to be with the limit price when placing.
@@ -517,21 +523,45 @@ def get_cumulative_pnl_cents(conn, model_source_like: str | None = None) -> int:
         return int(cur.fetchone()[0])
 
 
-def get_today_realized_pnl_cents(conn, today: date, model_source_like: str | None = None) -> int:
-    """Today's realized P&L. If model_source_like is given, scope to that source."""
+def max_drawdown_cents(daily_pnl_cents: list[int]) -> int:
+    """Largest peak-to-trough drop of the running P&L sum (peak starts at 0)."""
+    total = peak = worst = 0
+    for pnl in daily_pnl_cents:
+        total += pnl
+        peak = max(peak, total)
+        worst = max(worst, peak - total)
+    return worst
+
+
+def get_drawdown_cents(conn, since: date, model_source_like: str | None = None) -> int:
+    """Max drawdown of settled realized P&L, by target_date, from `since` on."""
     with conn.cursor() as cur:
-        if model_source_like:
-            cur.execute(
-                "SELECT COALESCE(SUM(realized_pnl_cents), 0) FROM live_trades "
-                "WHERE target_date = %s AND model_source LIKE %s",
-                (today, model_source_like),
-            )
-        else:
-            cur.execute(
-                "SELECT COALESCE(SUM(realized_pnl_cents), 0) FROM live_trades WHERE target_date = %s",
-                (today,),
-            )
-        return int(cur.fetchone()[0])
+        cur.execute(
+            "SELECT SUM(realized_pnl_cents) FROM live_trades "
+            "WHERE target_date >= %s AND realized_pnl_cents IS NOT NULL "
+            "AND model_source LIKE %s GROUP BY target_date ORDER BY target_date",
+            (since, model_source_like or "%"),
+        )
+        return max_drawdown_cents([int(r[0]) for r in cur.fetchall()])
+
+
+def get_last_day_settled_pnl_cents(conn, today: date,
+                                   model_source_like: str | None = None) -> tuple[int, int]:
+    """(yesterday's realized P&L, count of yesterday's fills still unsettled).
+
+    The decision runs before today's target settles, so "today's P&L" is always
+    $0 — the old brake never fired. Yesterday's is settled by the 12:00 reconcile.
+    """
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT COALESCE(SUM(realized_pnl_cents), 0), "
+            "COUNT(*) FILTER (WHERE realized_pnl_cents IS NULL "
+            "  AND fill_status IN ('filled', 'partial', 'partial_resting')) "
+            "FROM live_trades WHERE target_date = %s AND model_source LIKE %s",
+            (today - timedelta(days=1), model_source_like or "%"),
+        )
+        pnl, unsettled = cur.fetchone()
+        return int(pnl), int(unsettled)
 
 
 def get_today_stake_deployed_cents(conn, today: date, model_source_like: str) -> int:
@@ -590,32 +620,32 @@ def preflight_checks(conn, client: KalshiClient, city: str, today: date) -> list
         failures.extend(halts)
         return failures
 
-    # Aggregate cumulative kill
-    agg_cum = get_cumulative_pnl_cents(conn) / 100.0
-    print(f"  aggregate cumulative realized P&L: ${agg_cum:+,.2f}")
-    if agg_cum < -AGGREGATE_CUMULATIVE_KILL_DOLLARS:
-        write_halt(HALT_FILE_ALL, f"aggregate cumulative ${agg_cum:+,.2f} below -${AGGREGATE_CUMULATIVE_KILL_DOLLARS:.0f}")
-        failures.append(f"aggregate cumulative kill breached (${agg_cum:+,.2f})")
+    print(f"  lifetime realized P&L (info only): aggregate ${get_cumulative_pnl_cents(conn)/100:+,.2f}, "
+          f"{city} ${get_cumulative_pnl_cents(conn, cfg['live_model_source_tag'])/100:+,.2f}")
 
-    # Per-city cumulative kill
-    city_cum = get_cumulative_pnl_cents(conn, cfg["live_model_source_tag"]) / 100.0
-    print(f"  {city} cumulative realized P&L: ${city_cum:+,.2f}")
-    if city_cum < -cfg["cumulative_kill_dollars"]:
-        write_halt(halt_file_for_city(city),
-                   f"{city} cumulative ${city_cum:+,.2f} below -${cfg['cumulative_kill_dollars']:.0f}")
-        failures.append(f"{city} cumulative kill breached (${city_cum:+,.2f})")
+    # Drawdown kills: halt file, persists until a human clears it.
+    for label, tag, limit, halt in (
+        ("aggregate", None, AGGREGATE_CUMULATIVE_KILL_DOLLARS, HALT_FILE_ALL),
+        (city, cfg["live_model_source_tag"], cfg["cumulative_kill_dollars"], halt_file_for_city(city)),
+    ):
+        dd = get_drawdown_cents(conn, DRAWDOWN_SINCE, tag) / 100.0
+        print(f"  {label} max drawdown since {DRAWDOWN_SINCE}: ${dd:,.2f} (kill at ${limit:,.0f})")
+        if dd >= limit:
+            write_halt(halt, f"{label} drawdown ${dd:,.2f} since {DRAWDOWN_SINCE} >= ${limit:.0f}")
+            failures.append(f"{label} drawdown kill breached (${dd:,.2f})")
 
-    # Aggregate today's loss
-    agg_today = get_today_realized_pnl_cents(conn, today) / 100.0
-    print(f"  aggregate today's realized P&L: ${agg_today:+,.2f}")
-    if agg_today < -AGGREGATE_DAILY_LOSS_LIMIT_DOLLARS:
-        failures.append(f"aggregate daily loss breached (${agg_today:+,.2f})")
-
-    # Per-city today's loss
-    city_today = get_today_realized_pnl_cents(conn, today, cfg["live_model_source_tag"]) / 100.0
-    print(f"  {city} today's realized P&L: ${city_today:+,.2f}")
-    if city_today < -cfg["daily_loss_limit_dollars"]:
-        failures.append(f"{city} daily loss breached (${city_today:+,.2f})")
+    # Daily-loss brakes on yesterday's SETTLED P&L: skip today only.
+    for label, tag, limit in (
+        ("aggregate", None, AGGREGATE_DAILY_LOSS_LIMIT_DOLLARS),
+        (city, cfg["live_model_source_tag"], cfg["daily_loss_limit_dollars"]),
+    ):
+        pnl_cents, unsettled = get_last_day_settled_pnl_cents(conn, today, tag)
+        print(f"  {label} yesterday's settled P&L: ${pnl_cents/100:+,.2f} (limit -${limit:,.0f})")
+        if unsettled:
+            failures.append(f"{label}: {unsettled} of yesterday's fills unsettled — "
+                            "run reconcile_live_trades.py; refusing to trade blind")
+        elif pnl_cents / 100.0 < -limit:
+            failures.append(f"{label} daily loss breached (${pnl_cents/100:+,.2f})")
 
     # Per-city open contracts on Kalshi
     series = get_station(city).kalshi_series
