@@ -35,6 +35,19 @@ _QUERY = """
 """
 
 
+def trade_net_cents(pos, bid, ask, platform, bt, sl, sh, settle_temp) -> tuple[int, int, bool] | None:
+    """(entry, net cents after taker fee, won) for 1 contract held to settlement."""
+    buy_yes = pos == "BUY_YES"
+    entry = int(ask) if buy_yes else 100 - int(bid)   # price paid: YES@ask, NO@(100-bid)
+    if entry <= 0 or entry >= 100:
+        return None
+    resolved_yes = bool(contract_resolved_yes(
+        int(round(settle_temp)), kalshi_equivalent_bracket(platform, bt, sl, sh)))
+    won = resolved_yes if buy_yes else (not resolved_yes)
+    net = ((100 - entry) if won else -entry) - fee_cents(entry, "kalshi", maker=False)
+    return entry, net, won
+
+
 def main() -> int:
     conn = get_connection()
     try:
@@ -49,16 +62,11 @@ def main() -> int:
         w = csv.writer(f)
         w.writerow(["series", "target_date", "model_source", "position", "entry", "edge", "net_cents", "won"])
         for series, td, ms, pos, bid, ask, edge, platform, bt, sl, sh, settle_temp in rows:
-            buy_yes = pos == "BUY_YES"
-            entry = int(ask) if buy_yes else 100 - int(bid)   # price paid: YES@ask, NO@(100-bid)
-            if entry <= 0 or entry >= 100:
+            r = trade_net_cents(pos, bid, ask, platform, bt, sl, sh, settle_temp)
+            if r is None:
                 skipped += 1
                 continue
-            resolved_yes = bool(contract_resolved_yes(
-                int(round(settle_temp)), kalshi_equivalent_bracket(platform, bt, sl, sh)))
-            won = resolved_yes if buy_yes else (not resolved_yes)
-            fee = fee_cents(entry, "kalshi", maker=False)
-            net = ((100 - entry) if won else -entry) - fee
+            entry, net, won = r
             w.writerow([series, td, ms, pos, entry, edge, net, "t" if won else "f"])
             n += 1
     print(f"wrote {n} rows to {OUT} (skipped {skipped} out-of-range-price)")
