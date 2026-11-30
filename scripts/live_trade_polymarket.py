@@ -47,16 +47,18 @@ EDGE_THRESHOLD = 0.10        # 2026-09-11: lowered from 0.25 on the forward PM v
 MODEL_SOURCE = "PM live probe Miami combined 00Z v2"
 MAX_QUOTE_AGE_MIN = 30
 
-CONTRACTS_PER_SIGNAL = 150   # 2026-08-21: raised from 100 on measured book depth
-                             # (median 265 within +2c; 150 fully fillable on 75% of
-                             # snapshot-days). See docs/decisions/2026-08-21-pm-size-150.md
-                             # — that doc records the one contrary datapoint.
+CONTRACTS_PER_SIGNAL = 150   # Now a CAP, not the order size: walk_book_size() sizes
+                             # each order off the live ladder. The 2026-08-21 basis for
+                             # 150 (median 265 within +2c; fillable on 75% of snapshot
+                             # days — docs/decisions/2026-08-21-pm-size-150.md) no longer
+                             # holds: 2026-11-30 measured 0.21 contracts within 2c.
 MAX_SIGNALS_PER_DAY = 2
 ENTRY_MIN, ENTRY_MAX = 5, 95
-SLIPPAGE_ALLOWANCE_CENTS = 2  # IOC bound = quoted entry + 2c: reaches the ~120-200
-                              # contracts within 2c of touch (measured 2026-08-12)
-                              # instead of only the ~30-55 at the very top level.
-                              # Worst-case fill price is still hard-capped at +2c.
+SLIPPAGE_ALLOWANCE_CENTS = 2  # NO LONGER SIZES ORDERS (2026-11-30) — walk_book_size()
+                              # sweeps by marginal edge instead. Kept only so
+                              # live_signals_terminal can show the touch-relative bound
+                              # the old policy would have sent. The 2026-08-12 basis
+                              # (~120-200 contracts within 2c) measured 0.21 on 11-30.
 DAILY_SPEND_CAP_CENTS = 300 * 100   # 2 signals x 150 x <=95c
 CUMULATIVE_KILL_CENTS = -300 * 100  # 30% of the $1k bankroll
 HALT_FILE = Path(__file__).resolve().parents[1] / "halt" / "PMKMIA"
@@ -93,6 +95,69 @@ def choose_signals(quotes_probs: list[dict]) -> list[dict]:
                     "snapshot_at": q.get("snapshot_at")})
     out.sort(key=lambda s: -abs(s["edge"]))
     return out[:MAX_SIGNALS_PER_DAY]
+
+
+def walk_book_size(client, s: dict, budget_cents: int) -> tuple[int, float] | None:
+    """(limit_cents, quantity) for one signal, swept off the LIVE ladder.
+
+    Replaces the fixed `order_bound_cents` (entry + SLIPPAGE_ALLOWANCE_CENTS).
+    A constant cannot size this book: on 2026-11-30 the 2c allowance reached
+    0.21 contracts on KMIA gte83lt84f while the 0.10-threshold floor reached
+    20.21, and three ladder pulls inside five minutes gave within-5c depth of
+    54 -> 20 -> 20. So sweep by MARGINAL edge instead: take each level while the
+    contract bought there still clears EDGE_THRESHOLD net of the taker fee, and
+    stop at the first level that does not.
+
+    Slippage is edge 1:1 (edge = model - price), so this does not conjure free
+    size — it spends edge down to the threshold we already decided is worth
+    trading, and no further. On that ladder it is ~100x the contracts for 5c of
+    an 18c edge; the shelf below (0.37) adds 25 more at +0.044 and is correctly
+    refused.
+
+    `limit_cents` is in the convention of the side BEING BOUGHT, matching
+    s["entry"] and what create_order expects (YES price for LONG, NO price for
+    SHORT — the client handles the YES-leg wire conversion).
+
+    Returns None rather than guessing if the ladder cannot be read, the first
+    level already fails the threshold, entry bounds are breached, or the budget
+    leaves room for less than one contract. A 429 must never become an order.
+    """
+    long_ = s["intent"] == "ORDER_INTENT_BUY_LONG"
+    try:
+        md = client.get_orderbook(s["ticker"]).get("marketData", {}) or {}
+    except Exception as e:
+        print(f"  ladder FAILED {s['ticker']}: {type(e).__name__}: {str(e)[:90]} — skipping")
+        return None
+    # `offers`/`bids`, both quoted as YES prices. Buying YES lifts offers cheapest
+    # first; buying NO is submitted as a sell of YES, so it hits bids richest first.
+    levels = [(float(x["px"]["value"]), float(x["qty"]))
+              for x in (md.get("offers" if long_ else "bids") or [])]
+    levels.sort(key=lambda lv: lv[0], reverse=not long_)
+
+    qty, limit_yes = 0.0, None
+    for px, q in levels:
+        edge = (s["p_model"] - px) if long_ else (px - s["p_model"])
+        fee = pm_taker_fee_cents(px * 100, 1) / 100.0   # symmetric in p, so side-agnostic
+        if edge - fee < EDGE_THRESHOLD:
+            break
+        qty += q
+        limit_yes = px
+    if limit_yes is None:
+        print(f"  ladder {s['ticker']}: touch already below threshold net of fees — skipping")
+        return None
+
+    limit_cents = round(limit_yes * 100) if long_ else round((1 - limit_yes) * 100)
+    if not (ENTRY_MIN <= limit_cents <= ENTRY_MAX):
+        print(f"  ladder {s['ticker']}: swept limit {limit_cents}c outside "
+              f"[{ENTRY_MIN},{ENTRY_MAX}] — skipping")
+        return None
+    # CONTRACTS_PER_SIGNAL is now a CAP, not the order size; the budget cap keeps
+    # a deep ladder from spending more than the day's remaining allowance.
+    qty = min(qty, float(CONTRACTS_PER_SIGNAL), budget_cents / limit_cents)
+    if qty < 1:
+        print(f"  ladder {s['ticker']}: only {qty:.2f} contracts affordable/available — skipping")
+        return None
+    return limit_cents, round(qty, 2)
 
 
 def reprice_live(client, signals: list[dict]) -> list[dict]:
@@ -276,17 +341,25 @@ def main() -> int:
             print("  no signal survives repricing against the live book; clean exit.")
             return 0
 
+        budget = DAILY_SPEND_CAP_CENTS - spent
         with conn.cursor() as cur:
             for s in signals:
-                bound = order_bound_cents(s["entry"])
-                print(f"  {tag} {s['ticker']} {s['intent']} {CONTRACTS_PER_SIGNAL}x "
-                      f"quoted={s['entry']}c bound<={bound}c "
+                walked = walk_book_size(client, s, budget)
+                if walked is None:
+                    continue
+                bound, qty = walked
+                print(f"  {tag} {s['ticker']} {s['intent']} {qty}x "
+                      f"touch={s['entry']}c swept<={bound}c "
                       f"edge={s['edge']:+.3f} model={s['p_model']:.3f} mid={s['mid']:.3f}")
+                # Charge the order against the day's remaining allowance up front:
+                # the cap counts INTENT, so two signals cannot each spend it all.
+                # Before the dry-run bail, or DRY over-reports the second order.
+                budget -= int(qty * bound)
                 if not args.live:
                     continue
                 try:
                     resp = client.create_order(s["ticker"], s["intent"],
-                                               bound / 100.0, CONTRACTS_PER_SIGNAL)
+                                               bound / 100.0, qty)
                 except Exception as e:
                     # A rejected LIVE order is silent otherwise — one line in a
                     # log nobody reads. On 2026-08-30 Polymarket began geo-gating
@@ -298,7 +371,7 @@ def main() -> int:
                     geo = "GEO_BLOCKED" in msg or "geogate" in msg
                     send_alert(
                         f"Polymarket LIVE order REJECTED for {s['ticker']} "
-                        f"({s['intent']} {CONTRACTS_PER_SIGNAL}x @ {bound}c, "
+                        f"({s['intent']} {qty}x @ {bound}c, "
                         f"edge {s['edge']:+.3f})"
                         + (" — VENUE GEO-BLOCKED, Polymarket trading is offline "
                            "until this host is in a permitted jurisdiction." if geo
@@ -311,7 +384,7 @@ def main() -> int:
                         limit_price_cents, model_source, model_prob_yes, market_mid_prob, edge,
                         pm_order_id, fill_count, fill_avg_price_cents, notes)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
-                    (now, target, s["ticker"], s["intent"], CONTRACTS_PER_SIGNAL,
+                    (now, target, s["ticker"], s["intent"], qty,
                      bound, MODEL_SOURCE, s["p_model"], s["mid"], s["edge"],
                      resp.get("id"), fills, favg, json.dumps(resp)[:1500]))
                 print(f"    order {resp.get('id')}: filled {fills} @ {favg}")

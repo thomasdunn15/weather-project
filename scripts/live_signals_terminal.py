@@ -211,7 +211,10 @@ def pm_rows(conn, today: date, now: datetime, labels: dict) -> tuple[list[Row], 
         side="YES" if s["intent"].endswith("LONG") else "NO",
         model_p=s["p_model"], market_p=s["mid"], edge=s["edge"],
         threshold=pm.EDGE_THRESHOLD, entry=s["entry"], status="LIVE",
-        detail=f"IOC<={pm.order_bound_cents(s['entry'])}c", quoted_at=s["snapshot_at"])
+        # The trader no longer sends touch+2c: walk_book_size() sweeps the live
+        # ladder by marginal edge, so the real limit and size are only known at
+        # order time. Show the walk's starting point, not a bound we will not send.
+        detail=f"IOC walk from {s['entry']}c", quoted_at=s["snapshot_at"])
         for s in sigs]
     return rows, ([] if sigs else [f"{pm.STATION}: {note}"])
 
