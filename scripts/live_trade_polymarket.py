@@ -95,6 +95,46 @@ def choose_signals(quotes_probs: list[dict]) -> list[dict]:
     return out[:MAX_SIGNALS_PER_DAY]
 
 
+def reprice_live(client, signals: list[dict]) -> list[dict]:
+    """Re-quote the chosen signals against the LIVE book immediately before ordering.
+
+    The signal path reads `prices`, whose newest row can be up to the snapshot
+    interval old (15 min since 2026-11-30) and is accepted up to
+    MAX_QUOTE_AGE_MIN=30. On 2026-11-30 15:28 that cost us both orders: priced
+    off the 15:17 snapshot, both IOC bounds (entry + 2c) sat on the wrong side of
+    a book that had moved more than 2c in 11 minutes, and 150x150 contracts
+    filled 0.01. Two GETs fix it.
+
+    Re-runs choose_signals on the fresh bid/ask with the SAME p_model — the model
+    prob comes from the 00Z forecast, so only the market side can move. That
+    deliberately re-applies EDGE_THRESHOLD: if the market has come to our number
+    the edge is gone and we should not trade, which is the half a stale quote
+    hides. A bracket that only clears on the fresh book is NOT picked up; this
+    narrows the candidate set to what already passed, never widens it.
+    """
+    fresh = []
+    for s in signals:
+        try:
+            md = client.get_bbo(s["ticker"]).get("marketData", {}) or {}
+            bid = (md.get("bestBid") or {}).get("value")
+            ask = (md.get("bestAsk") or {}).get("value")
+        except Exception as e:
+            print(f"  reprice FAILED {s['ticker']}: {type(e).__name__}: {str(e)[:90]} — skipping")
+            continue
+        if bid is None or ask is None:
+            print(f"  reprice {s['ticker']}: no live two-sided quote (bid={bid} ask={ask}) — skipping")
+            continue
+        fresh.append({"ticker": s["ticker"], "bid": round(float(bid) * 100),
+                      "ask": round(float(ask) * 100), "p_model": s["p_model"]})
+    out = choose_signals(fresh)
+    kept = {s["ticker"] for s in out}
+    for s in signals:
+        if s["ticker"] not in kept:
+            print(f"  reprice DROPPED {s['ticker']}: stale edge {s['edge']:+.3f} "
+                  f"no longer clears {EDGE_THRESHOLD:.2f} on the live book")
+    return out
+
+
 def settle_unsettled(conn, today: date) -> float:
     """Score past unsettled rows against observations; return cumulative realized."""
     with conn.cursor() as cur:
@@ -228,7 +268,14 @@ def main() -> int:
             print(f"  {note}; clean exit.")
             return 0
 
-        client = PolymarketClient() if args.live else None
+        # Read-only GETs, so build the client in dry-run too: DRY then previews
+        # exactly what LIVE would send instead of stale-quote intentions.
+        client = PolymarketClient()
+        signals = reprice_live(client, signals)
+        if not signals:
+            print("  no signal survives repricing against the live book; clean exit.")
+            return 0
+
         with conn.cursor() as cur:
             for s in signals:
                 bound = order_bound_cents(s["entry"])
