@@ -86,3 +86,60 @@ def test_reprice_live_skips_one_sided_quotes_and_fetch_failures():
     ]
     out = mod.reprice_live(_FakeBBO({"onesided": (0.20, None)}), stale)
     assert out == []   # no fabricated price, and a 429 never becomes an order
+
+
+class _FakeBook(_FakeBBO):
+    """Adds get_obook ladders: {slug: {"bids":[(px,qty)], "offers":[(px,qty)]}}."""
+    def __init__(self, book, ladders): super().__init__(book); self.ladders = ladders
+    def get_orderbook(self, slug):
+        if slug not in self.ladders:
+            raise RuntimeError("429 Too Many Requests")
+        L = self.ladders[slug]
+        wrap = lambda lv: [{"px": {"value": f"{px:.4f}"}, "qty": f"{q:.4f}"} for px, q in lv]
+        return {"marketData": {"bids": wrap(L.get("bids", [])),
+                               "offers": wrap(L.get("offers", []))}}
+
+
+# The real 2026-11-30 KMIA gte83lt84f ladder: 2c reached 0.21 contracts, the
+# threshold floor reached 20.21, and the 0.37 shelf is correctly refused.
+_SHORT = {"ticker": "s", "intent": "ORDER_INTENT_BUY_SHORT", "entry": 49,
+          "edge": -0.184, "p_model": 0.326, "mid": 0.51}
+_LADDER = {"bids": [(0.51, 0.21), (0.48, 4.0), (0.47, 8.0), (0.46, 8.0),
+                    (0.37, 25.0), (0.31, 17.0)]}
+
+
+def test_walk_book_sweeps_to_the_threshold_and_refuses_the_shelf_below():
+    out = mod.walk_book_size(_FakeBook({}, {"s": _LADDER}), _SHORT, budget_cents=10**6)
+    assert out is not None
+    limit_cents, qty = out
+    assert qty == 20.21                 # stops before the 0.37 shelf (+0.044 edge)
+    assert limit_cents == 54            # NO-side convention: 100 - 46
+    # every contract taken clears the threshold net of fee at its own level
+    worst = 0.46 - _SHORT["p_model"] - mod.pm_taker_fee_cents(46, 1) / 100.0
+    assert worst >= mod.EDGE_THRESHOLD
+
+
+def test_walk_book_respects_contract_cap_and_daily_budget():
+    deep = {"bids": [(0.50, 10_000.0)]}
+    _, qty = mod.walk_book_size(_FakeBook({}, {"s": deep}), _SHORT, budget_cents=10**6)
+    assert qty == float(mod.CONTRACTS_PER_SIGNAL)        # capped, not 10,000
+    _, qty = mod.walk_book_size(_FakeBook({}, {"s": deep}), _SHORT, budget_cents=500)
+    assert qty == 10.0                                   # 500c budget / 50c limit
+
+
+def test_walk_book_long_side_lifts_offers_cheapest_first():
+    sig = {"ticker": "l", "intent": "ORDER_INTENT_BUY_LONG", "entry": 41,
+           "edge": 0.207, "p_model": 0.597, "mid": 0.39}
+    ladder = {"offers": [(0.41, 3.0), (0.44, 7.0), (0.52, 100.0)]}
+    limit_cents, qty = mod.walk_book_size(_FakeBook({}, {"l": ladder}), sig, 10**6)
+    assert qty == 10.0 and limit_cents == 44    # 0.52 would leave +0.077, refused
+
+
+def test_walk_book_refuses_rather_than_guesses():
+    # ladder fetch 429s
+    assert mod.walk_book_size(_FakeBook({}, {}), _SHORT, 10**6) is None
+    # touch itself already below threshold
+    flat = {"bids": [(0.40, 50.0)]}
+    assert mod.walk_book_size(_FakeBook({}, {"s": flat}), _SHORT, 10**6) is None
+    # budget leaves less than one contract
+    assert mod.walk_book_size(_FakeBook({}, {"s": _LADDER}), _SHORT, budget_cents=10) is None
