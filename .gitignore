@@ -15,3 +15,7 @@ halt/
 # Personal correspondence — contains IBKR account number and email.
 # Public repo; keep local.
 docs/ibkr-oauth-request-email.md
+
+# Research data dumps (re-fetchable; 2026-12-01 gates)
+data_kxrain/
+data_lip/
