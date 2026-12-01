@@ -301,7 +301,7 @@ def _stats(daily: list[float]) -> tuple[float, float | None, float | None]:
 
 
 def score(threshold: float, contracts: int, min_px: float,
-          picks: int, spreads: dict) -> None:
+          picks: int, spreads: dict, wu_offset: float = 0.0) -> None:
     events = json.loads(EVENTS.read_text())
     prices = json.loads(PRICES.read_text()) if PRICES.exists() else {}
 
@@ -337,6 +337,7 @@ def score(threshold: float, contracts: int, min_px: float,
         if key not in model:
             continue
         mu, sigma = model[key]
+        mu -= wu_offset   # CLI->WU settlement basis
         half = spreads.get(e["city"], 0.03) * 100.0 / 2.0
 
         cands = []
@@ -413,6 +414,8 @@ def score(threshold: float, contracts: int, min_px: float,
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--wu-offset", type=float, default=0.0,
+                    help="subtract this from mu: CLI->WU settlement basis (F)")
     ap.add_argument("--harvest", action="store_true", help="refresh event cache")
     ap.add_argument("--since", default="2025-06-01")
     ap.add_argument("--prices", action="store_true", help="refresh price cache")
@@ -440,7 +443,7 @@ def main() -> int:
               {c: f"{v*100:.1f}c" for c, v in sorted(sp.items())})
         print("  NOTE: this is a snapshot of whatever is open right now, so it "
               "moves with time of day. Stress it with --spread.")
-    score(a.threshold, a.contracts, a.min_px, a.picks, sp)
+    score(a.threshold, a.contracts, a.min_px, a.picks, sp, a.wu_offset)
     return 0
 
 
