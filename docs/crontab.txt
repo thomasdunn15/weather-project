@@ -56,7 +56,7 @@
 # a 300s slot (120 live brackets x 0.3s pacing + latency), so 5-min runs overlapped and
 # the two copies halved each other's effective pacing into 429s. 15 min still clears
 # live_trade_polymarket's MAX_QUOTE_AGE_MIN=30 with margin: the :32 run lands ~10 min
-# before the 14:47 decision. We do not need 5-min PM granularity for a once-daily
+# before the 14:51 decision. We do not need 5-min PM granularity for a once-daily
 # decision — the intraday studies that wanted it came back NO-GO.
 2-59/15 * * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/snapshot_polymarket_prices.py >> /var/log/weather/polymarket_snapshot.log 2>&1
 
@@ -69,7 +69,13 @@
 # the two venues' depth is directly comparable per snapshot window. Defaults to
 # the 5 Polymarket weather stations (KMIA, KMDW, KNYC, KLAX, KSFO).
 # INSTALLED 2026-06-30 — read-only depth collection; revisit once ~2-3 weeks of rows accumulate.
-3-59/5 * * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python -u scripts/snapshot_polymarket_orderbook.py >> /var/log/weather/polymarket_orderbook_snapshot.log 2>&1
+# DISABLED 2026-11-30: Cloudflare-blocked and useless. `books: 3 ok (0 empty), 87 failed`
+# every run, and the log was 9.7 GB of CF challenge HTML. What got through was 96% KNYC
+# (402,673 of 418,197 November rows); KMIA got ~147 rows/day over 124 tickers, 1-7 snapshot
+# minutes a day, almost never inside the 14:17-14:47 decision window (Sept: 25,897/day).
+# It also competed for the same gateway.polymarket.us rate budget as the price snapshotter,
+# which lost 22 of 120 quotes to 429s. Re-enable only if the WAF block is actually solved.
+# 3-59/5 * * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python -u scripts/snapshot_polymarket_orderbook.py >> /var/log/weather/polymarket_orderbook_snapshot.log 2>&1
 
 # ForecastEx forward collector: every 10 min (their `pairs` file refreshes ~10 min).
 # PUBLIC data — no auth, no IBKR account needed: www.forecastex.com/api/download.
@@ -164,15 +170,18 @@
 # Nuremberg box is decommissioned. Polymarket geo-gates ORDER PLACEMENT by IP;
 # Ashburn is in Virginia so the live probe is ARMED here. docs/crontab-ashburn.txt
 # (the split-role file used during the parallel run) is deleted.
-47 14 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/live_trade_polymarket.py --live >> /var/log/weather/live_trade_pm.log 2>&1
+# Moved 14:47 -> 14:51 on 2026-11-30: the :47 snapshotter pass (~5 min of paced bbo calls)
+# was rate-limiting the trader's live book reprice; at :51 the :47 quotes are fresh and the burst is mostly done.
+51 14 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/live_trade_polymarket.py --live >> /var/log/weather/live_trade_pm.log 2>&1
 
 # Reconcile Polymarket fills + settlement. WITHOUT THIS THE PM KILL SWITCH IS
 # DEAD: live_trade_polymarket reads cumulative realized_pnl_cents to decide
-# whether to halt, and nothing else ever writes that column. 20:05 catches the
-# day's fills; 13:05 scores settlement once ingest_observations (06/12/18) has
+# whether to halt, and nothing else ever writes that column. 20:12 catches the
+# day's fills; 13:12 scores settlement once ingest_observations (06/12/18) has
 # landed the CLI high. Idempotent, so running twice is free.
-5 20 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/reconcile_pm_trades.py --apply >> /var/log/weather/reconcile_pm.log 2>&1
-5 13 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/reconcile_pm_trades.py --apply >> /var/log/weather/reconcile_pm.log 2>&1
+# Moved :05 -> :12 on 2026-12-01: at :05 it ran inside the :02 snapshot burst and crashed on Cloudflare 1015.
+12 20 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/reconcile_pm_trades.py --apply >> /var/log/weather/reconcile_pm.log 2>&1
+12 13 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/reconcile_pm_trades.py --apply >> /var/log/weather/reconcile_pm.log 2>&1
 
 # ----- LIVE TRADING (real money) -----
 # Each fires after paper trade so the cron-evaluated signals are already in paper_trades for the day.
@@ -362,6 +371,9 @@
 # Alerts on silent failures that would cost data-accumulation days.
 # Empty /var/log/weather/health_alerts.log = healthy. Exit 1 on failure.
 0 16 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/check_pipeline_health.py >> /var/log/weather/health_check.log 2>&1
+# Miami paper-edge alert (2026-11-30): writes 'MIAMI EDGE BACK' to /var/log/weather/alerts.log when the
+# trailing 42d edge is >= +5c/trade with t >= 2 — the signal to re-fund Kalshi. Light; outside the 13:45-15:30 block.
+5 16 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/check_miami_edge.py >> /var/log/weather/miami_edge.log 2>&1
 
 # ===== NON-WEATHER: NotebookLM auth keepalive (added 2026-07-12) =====
 # Refreshes the file-based Google session token every 15 min so
