@@ -123,7 +123,7 @@ def parse_market(m: dict, station_id: str = "KNYC") -> tuple | None:
         strike_low,
         strike_high,
         bracket_type,
-        parse_dt(m.get("expiration_time")),
+        parse_dt(m.get("expiration_time") or m.get("latest_expiration_time")),
         parse_dt(m.get("close_time")),
         Jsonb(m),
     )

@@ -110,7 +110,8 @@ def parse_contracts(raw_markets: list[dict], station_id: str = "KNYC") -> list[t
             strike_low,
             strike_high,
             bracket_type,
-            datetime.fromisoformat(m['expiration_time']),
+            # Kalshi dropped expiration_time ~2026-11-18; it always equalled latest_expiration_time.
+            datetime.fromisoformat(m.get('expiration_time') or m['latest_expiration_time']),
             datetime.fromisoformat(m['close_time']),
             Jsonb(m),
         ))
