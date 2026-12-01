@@ -122,6 +122,40 @@ def check_price_snapshot_freshness(now: datetime, alerts: list[str]) -> None:
         )
 
 
+# Per venue: (max price-snapshot age in minutes, or None if the venue has no quote feed).
+# Kalshi snapshots every 5 min, Polymarket every 15; ForecastEx has contracts but no book.
+VENUE_PRICE_MAX_AGE_MINUTES = {"kalshi": 30, "polymarket": 45, "forecastex": None}
+
+
+def check_venue_freshness(now: datetime, alerts: list[str]) -> None:
+    """Each venue must have contracts for today onward and its OWN fresh prices.
+
+    The global MAX(snapshot_at) check passed for 12 days (2026-11-18..12-01) while
+    Kalshi discovery crashed on every series: Polymarket rows kept it green, and
+    no Kalshi contract after 11-18 existed for paper or live trading.
+    """
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                SELECT c.platform, MAX(c.target_date),
+                       (SELECT MAX(p.snapshot_at) FROM prices p JOIN contracts c2
+                          ON c2.ticker = p.ticker
+                        WHERE c2.platform = c.platform
+                          AND p.snapshot_at > now() - interval '1 day')
+                FROM contracts c WHERE c.platform = ANY(%s) GROUP BY c.platform""",
+                (list(VENUE_PRICE_MAX_AGE_MINUTES),))
+            rows = {r[0]: r[1:] for r in cur.fetchall()}
+    for venue, max_age in VENUE_PRICE_MAX_AGE_MINUTES.items():
+        newest_target, latest_snap = rows.get(venue, (None, None))
+        if newest_target is None or newest_target < now.date():
+            alerts.append(f"{venue}: newest contract target_date is {newest_target} "
+                          f"(< today {now.date()}) — contract discovery is broken")
+        if max_age is None:
+            continue
+        if latest_snap is None or (now - latest_snap).total_seconds() / 60 > max_age:
+            alerts.append(f"{venue}: latest price snapshot {latest_snap} older than {max_age}m")
+
+
 def check_stray_dashboards(now: datetime, alerts: list[str]) -> None:
     """Only the repo's own dashboard should be running.
 
@@ -160,6 +194,7 @@ def main() -> None:
     check_forecast_freshness(now, alerts)
     check_observation_freshness(now, alerts)
     check_price_snapshot_freshness(now, alerts)
+    check_venue_freshness(now, alerts)
     check_stray_dashboards(now, alerts)
 
     if not alerts:
