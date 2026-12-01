@@ -20,7 +20,8 @@ def main() -> None:
             if not series:
                 continue
             try:
-                result = snapshot_kalshi_prices(series_ticker=series)
+                result = snapshot_kalshi_prices(series_ticker=series,
+                                               station_id=station.station_id)
                 print(f"{station.station_id} / {series}: {result}")
             except Exception as e:
                 print(f"  {station.station_id} / {series} snapshot raised: "

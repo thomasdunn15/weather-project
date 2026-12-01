@@ -190,12 +190,16 @@ def insert_prices(rows: list[tuple], conn) -> int:
     
     return len(rows)
 
-def snapshot_kalshi_prices(series_ticker: str = "KXHIGHNY") -> dict:
+def snapshot_kalshi_prices(series_ticker: str = "KXHIGHNY", station_id: str | None = None) -> dict:
 
     snapshot_at = datetime.now(timezone.utc)
     
     with get_connection() as conn:
         markets = fetch_markets(series_ticker=series_ticker, status="open")
+        # Next-day markets open at ~15:00 UTC but discovery runs at 14:30, so register
+        # unseen contracts first: one unknown ticker FK-fails the whole price batch.
+        if station_id:
+            insert_contracts(parse_contracts(markets, station_id=station_id), conn)
         rows = parse_prices(markets, snapshot_at)
         count = insert_prices(rows, conn)
     
