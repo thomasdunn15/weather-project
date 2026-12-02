@@ -183,6 +183,12 @@ import statistics as _stats
 from datetime import date as _date
 
 FEE_CENTS_PER_CONTRACT = 1.0        # ForecastEx: flat $0.01/contract/side
+# What ROBINHOOD charges per contract on each trade (none at settlement). Upper
+# bound: the commission is price-tiered since 2026-06 but capped at 1c, and
+# Robinhood's help page shows a 1c exchange fee beside it. Not yet confirmed
+# against a statement. Separate from the figure above, which the backtests use.
+RH_COMMISSION_CENTS = 1.0
+RH_EXCHANGE_FEE_CENTS = 1.0
 
 RH_CITY_SLUG = {"KLAX": "los-angeles", "KMIA": "miami", "KDFW": "dallas",
                 "KSFO": "san-francisco", "KMDW": "chicago", "KAUS": "austin",
@@ -199,7 +205,8 @@ _MONTHS = ("january", "february", "march", "april", "may", "june", "july",
 def rh_url(station: str, d) -> str | None:
     """Deep link to the Robinhood event page for one city-day.
 
-    Slug verified 2026-08-31 across LA/Miami/Chicago/Dallas/SF. Note the two
+    Slug changed on 2026-11-23 (city moved to the end; the old form 404s).
+    Re-verified 2026-12-02 for LA/Miami. Note the two
     date halves are formatted DIFFERENTLY — the long half does not zero-pad the
     day (`september-1-2026`) while the short half does (`sep-01-2026`). The
     zero-padded long form 404s.
@@ -209,7 +216,7 @@ def rh_url(station: str, d) -> str | None:
         return None
     mon = _MONTHS[d.month - 1]
     return ("https://robinhood.com/us/en/prediction-markets/climate/events/"
-            f"{slug}-daily-temperature-high-{mon}-{d.day}-{d.year}"
+            f"daily-high-temperature-in-{slug}-{mon}-{d.day}-{d.year}"
             f"-{mon[:3]}-{d.day:02d}-{d.year}/")
 
 

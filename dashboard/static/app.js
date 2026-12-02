@@ -1865,10 +1865,10 @@ function fxSelectCity(code) {
 
 // The Robinhood tab used to load once on open and then sit there. On a page you
 // read WHILE typing an order into a phone, a stale number is worse than no
-// number. 30s against the 20s server cache: every poll gets fresh data, and the
+// number. 15s against the 10s server cache: every poll gets fresh data, and the
 // EMOS preview behind it is memoized for the day so the rebuild is cheap.
 let fxTimer = null;
-function startFxPolling() { if (!fxTimer) fxTimer = setInterval(loadForecastEx, 30000); }
+function startFxPolling() { if (!fxTimer) fxTimer = setInterval(loadForecastEx, 15000); }
 function stopFxPolling() { if (fxTimer) { clearInterval(fxTimer); fxTimer = null; } }
 
 async function loadForecastEx() {
@@ -1999,14 +1999,36 @@ function bookLine(p) {
     (lost == null ? "" : ` <span style="font-size:11px;color:var(--text-faint)">(${(lost * 100).toFixed(0)} pts to the spread)</span>`);
   const cost = p.askCostUsd == null ? "" : ` · $${p.askCostUsd.toFixed(2)} if you cross`;
   return `<b style="color:var(--text-mid)">book ${bid} / ${ask}</b>` +
-    `${p.ask == null ? "" : ` — you pay <b style="color:var(--text-hi)">${p.ask}¢</b> to cross`}${real}${cost}<br>`;
+    `${p.ask == null ? "" : ` — you pay <b style="color:var(--text-hi)">${p.ask}¢</b> to cross`}${real}${cost}${bookAge(p)}<br>`;
+}
+
+function rhLimit(p) {
+  if (p.limit == null) {
+    return p.limitState === "skip" ? `<b class="neg">Don't buy</b> — fees eat the edge`
+      : `<b class="warn">No live price</b> — don't pay more than <b>${p.maxPay}¢</b>`;
+  }
+  return `limit <b>${p.limit}¢</b>` + (p.limitState === "buy" ? ` <span class="pos">fills now</span>`
+    : p.limitState === "wait" ? ` <span class="warn">won't fill yet: ask is ${p.ask}¢</span>` : "") +
+    (p.maxPay == null ? "" : ` · max <b>${p.maxPay}¢</b>`);
+}
+
+function rhCost(p) {
+  const fees = p.commissionUsd == null ? `fee $${p.feeUsd.toFixed(2)}`
+    : `commission $${p.commissionUsd.toFixed(2)} + exchange fee $${p.exchangeFeeUsd.toFixed(2)}`;
+  return (p.costUsd == null ? "" : `total cost $${p.costUsd.toFixed(2)} (fees included) · max win $${p.maxWinUsd.toFixed(2)} · `) + fees;
+}
+
+function bookAge(p) {
+  if (!p.bookAt) return "";
+  const s = Math.max(0, Math.round((Date.now() - new Date(p.bookAt)) / 1000));
+  return ` <span class="${s > 180 ? "warn" : ""}" style="font-size:11px">(quote ${s < 120 ? s + "s" : Math.round(s / 60) + "m"} old)</span>`;
 }
 
 function rhPick(p, city) {
   const side = p.side === "yes" ? "YES" : "NO";
   // The Robinhood app quotes each rung from the YES side, so a NO limit of 28c
   // is entered against a YES book showing 72c. Print both to kill that mistake.
-  const otherSide = 100 - p.limit;
+  const otherSide = p.limit == null ? null : 100 - p.limit;
   const drift = p.drift == null ? "" :
     ` · <span class="${p.drift >= 0 ? "pos" : "neg"}">${p.drift >= 0 ? "+" : "−"}${Math.abs(p.drift)}¢</span> since`;
   // ForecastEx publishes a TRADE TAPE, not a quote: prices.snapshot_at is the
@@ -2024,10 +2046,10 @@ function rhPick(p, city) {
       <span class="rh-side ${p.side}">BUY ${side}</span>
       <span class="tag-pill">${esc(p.ticker)}</span>
     </div>
-    <div class="rh-order"><b>${p.contracts.toLocaleString()}</b> contracts &nbsp;·&nbsp; limit <b>${p.limit}¢</b>
-      <span style="color:var(--text-lo);font-size:12px">(${side} side; the YES quote reads ${side === "NO" ? otherSide : p.limit}¢)</span></div>
+    <div class="rh-order"><b>${p.contracts.toLocaleString()}</b> contracts &nbsp;·&nbsp; ${rhLimit(p)}
+      ${p.limit == null ? "" : `<span style="color:var(--text-lo);font-size:12px">(${side} side; the YES quote reads ${side === "NO" ? otherSide : p.limit}¢)</span>`}</div>
     <div class="rh-meta">
-      cost <b style="color:var(--text-mid)">$${p.costUsd.toFixed(2)}</b> at the limit · max win $${p.maxWinUsd.toFixed(2)} · fee $${p.feeUsd.toFixed(2)}<br>
+      ${rhCost(p)}<br>
       model ${(p.pModel * 100).toFixed(0)}% · tape ${p.lastPx}% &nbsp;${edgeCell(p.edge)} <span style="font-size:11px">(what the signal is priced on)</span><br>
       ${bookLine(p)}
       <span style="color:var(--text-faint)">decision mark ${p.entry}¢ · now ${p.currentEntry == null ? "–" : p.currentEntry + "¢"}${drift}${age}</span>
@@ -2193,8 +2215,8 @@ function rhToday(tr) {
       : rhEmpty(c);
     const foot = `<div style="padding:10px var(--rh-x) 16px;color:var(--text-faint);font-size:11.5px;line-height:1.6">` +
       `Size = ${tr.maxContracts} contracts/day split evenly, then capped at this city's measured capacity ` +
-      `(${c.capacity == null ? "unknown" : c.capacity.toLocaleString()}). Limit sits half the measured spread ` +
-      `(${c.spreadCents == null ? "–" : c.spreadCents.toFixed(2) + "¢"}) inside the last print — it is a POST, so it may not fill.</div>`;
+      `(${c.capacity == null ? "unknown" : c.capacity.toLocaleString()}). Limit is Robinhood's current ask, never above ` +
+      `the max that keeps a ${(c.edgeThreshold * 100).toFixed(0)}% edge after fees. Quotes run up to about a minute behind the app.</div>`;
     return `<div class="panel">${head}${warn}${body}${foot}${rhLadder(c)}</div>`;
   }).join("");
 
@@ -2205,9 +2227,9 @@ function rhToday(tr) {
     `<b style="color:var(--text-mid)">Trading hours:</b> ${esc(tr.tradingHours)}.<br>` +
     `<b style="color:var(--text-mid)">Settlement:</b> Weather Underground's station high — the same source ForecastEx uses, ` +
     `and <i>not</i> the NWS CLI report Kalshi settles on.<br>` +
-    `<b style="color:var(--text-mid)">Fee assumption:</b> ${tr.feeCents.toFixed(0)}¢/contract/side, taken from ForecastEx's schedule. ` +
-    `Robinhood may add its own — check a settled statement and correct FEE_CENTS_PER_CONTRACT if it differs.<br>` +
-    `<b style="color:var(--text-mid)">Order type:</b> resting limit. The backtest's edge assumes posting, not crossing; ` +
+    `<b style="color:var(--text-mid)">Fee assumption:</b> up to ${tr.feeCents.toFixed(0)}¢ per contract each time you buy or sell: Robinhood commission (1¢ at most) plus a 1¢ exchange fee. ` +
+    `No fee is assumed at settlement. Check this against an order receipt.<br>` +
+    `<b style="color:var(--text-mid)">Order type:</b> limit at the ask, so it fills. The backtest assumes resting orders; ` +
     `paying the spread costs roughly a third of the measured t-stat.</div></div>`;
 
   const b = FX_DATA.broker || {};
@@ -2264,8 +2286,8 @@ function deskPick(p, c) {
   const ageMin = p.bookAt == null ? null : Math.round((Date.now() - new Date(p.bookAt)) / 60000);
   return `<div class="desk-row">
     <div class="top"><span class="strike">&gt; ${p.strike}°F</span><span class="side rh-side ${p.side}">BUY ${side}</span><span class="tag">${esc(c.name)}</span></div>
-    <div class="order"><b>${p.contracts.toLocaleString()}</b> contracts · limit <b>${p.limit}¢</b>${pay == null ? "" : ` · book ${p.bid == null ? "–" : p.bid}/${pay} → pay <span class="pay">${pay}¢</span>`}</div>
-    <div class="fine">$${p.costUsd.toFixed(2)} at the limit${p.askCostUsd == null ? "" : ` · $${p.askCostUsd.toFixed(2)} to cross`} · model ${(p.pModel * 100).toFixed(0)}% vs tape ${p.lastPx}%${real}${ageMin == null ? "" : ` <span class="${ageMin >= 10 ? "warn" : ""}">(book ${ageMin < 1 ? "just now" : ageMin + "m ago"})</span>`}${side === "NO" ? `<br>NO side — the YES quote reads ${100 - p.limit}¢` : ""}</div>
+    <div class="order"><b>${p.contracts.toLocaleString()}</b> contracts · ${rhLimit(p)}${pay == null ? "" : ` · book ${p.bid == null ? "–" : p.bid}/${pay} → pay <span class="pay">${pay}¢</span>`}</div>
+    <div class="fine">${rhCost(p)} · model ${(p.pModel * 100).toFixed(0)}% vs tape ${p.lastPx}%${real}${ageMin == null ? "" : ` <span class="${ageMin >= 10 ? "warn" : ""}">(book ${ageMin < 1 ? "just now" : ageMin + "m ago"})</span>`}${side === "NO" && p.limit != null ? `<br>NO side — the YES quote reads ${100 - p.limit}¢` : ""}</div>
     <div class="actions">
       ${c.rhUrl ? `<a class="rh-btn" href="${esc(c.rhUrl)}" target="_blank" rel="noopener noreferrer">Robinhood ↗</a>` : ""}
       ${p.taken ? `<span class="took">✓ recorded</span>` : `<a class="rh-btn" href="#" onclick="rhTake('${esc(p.ticker)}','${esc(p.side)}');return false">I took this</a>`}

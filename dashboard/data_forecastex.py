@@ -15,11 +15,12 @@ cannot drift from what the ingester actually collects.
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from weather_markets.db import get_connection
-from weather_markets.forecastex import (FEE_CENTS_PER_CONTRACT as FEE_CENTS,
+from weather_markets.forecastex import (RH_COMMISSION_CENTS, RH_EXCHANGE_FEE_CENTS,
                                         PRODUCT_TO_STATION, RH_CITY_SLUG, rh_url)
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -227,6 +228,44 @@ def tradeable(p_model: float, side: str, ask: int | None) -> float | None:
     return win - ask / 100.0
 
 
+# A quote older than this is not a price to type into an order. The page is
+# CDN-cached for 60s, so anything tighter would reject healthy data.
+MAX_BOOK_AGE_S = 180
+RH_FEE_CENTS = RH_COMMISSION_CENTS + RH_EXCHANGE_FEE_CENTS
+
+
+def _live_book(conn, station: str, target_date) -> dict:
+    """Robinhood's book right now; the last stored one if the page fails.
+
+    The stored one carries its own (older) timestamp, so live_limit() rejects it.
+    """
+    try:
+        import ingest_robinhood_book as rh
+        quotes, as_of = rh.fetch_quotes(station, target_date, timeout=5)
+        return {s: (*rh.book_prices(q), as_of) for s, q in quotes.items()}
+    except Exception as e:
+        print(f"robinhood live book {station}: {type(e).__name__}: {e}")
+        return _latest_book(conn, station, target_date)
+
+
+def live_limit(p_model: float, side: str, ask: int | None, book_at, now: datetime,
+               edge_threshold: float) -> tuple[int | None, int, str]:
+    """(limit to type, most worth paying, state) for the side being bought.
+
+    The most worth paying keeps the strategy's edge threshold AFTER Robinhood's
+    fees. state: "buy" = ask is within it, limit is the ask, fills now;
+    "wait" = ask is too high, limit rests at the maximum; "no-price" = no current
+    ask, so no limit is shown; "skip" = not worth buying at any price.
+    """
+    win = p_model if side == "yes" else 1.0 - p_model
+    max_pay = min(99, math.floor(100 * (win - edge_threshold) - RH_FEE_CENTS + 1e-9))
+    if max_pay < 1:
+        return None, max_pay, "skip"
+    if ask is None or book_at is None or (now - book_at).total_seconds() > MAX_BOOK_AGE_S:
+        return None, max_pay, "no-price"
+    return (ask, max_pay, "buy") if ask <= max_pay else (max_pay, max_pay, "wait")
+
+
 def _latest_prices(conn, station: str, target_date) -> dict:
     """Newest print per contract, no decision-time cutoff — for mark-to-market."""
     with conn.cursor() as cur:
@@ -290,6 +329,9 @@ def record_entry(conn, payload: dict) -> dict:
     if pick is None:
         raise ValueError(f"{ticker} {side} is not a current pick — it may have "
                          f"moved out of range since the page rendered")
+    if pick["limit"] is None:
+        raise ValueError(f"no current Robinhood price for {ticker}, so there is "
+                         f"no limit to record")
 
     with conn.cursor() as cur:
         cur.execute("""
@@ -430,7 +472,7 @@ def _trading(conn, capacity: list[dict], with_entries: bool = True) -> dict:
             cities.append(row)
             continue
         row["note"] = note
-        book = _latest_book(conn, station, today)
+        book = _live_book(conn, station, today)
         decision = datetime(today.year, today.month, today.day, hh, mm,
                             tzinfo=timezone.utc)
         row["state"] = pick_state(picks, datetime.now(timezone.utc), decision)
@@ -502,12 +544,20 @@ def _trading(conn, capacity: list[dict], with_entries: bool = True) -> dict:
             cur_px, cur_at = latest.get(p["ticker"], (None, None))
             yb, ya, nb, na, book_at = book.get(p["ticker"], (None, None, None, None, None))
             bid, ask = (yb, ya) if p["side"] == "yes" else (nb, na)
+            limit, max_pay, limit_state = live_limit(
+                p["p_model"], p["side"], ask, book_at,
+                datetime.now(timezone.utc), cfg["edge_threshold"])
+            fee = round(count * RH_FEE_CENTS / 100.0, 2)
+            cost = None if limit is None else round(count * limit / 100.0 + fee, 2)
             # `entry` is what we pay for the side we take; on a NO that is
             # 100 - last. Mark it the same way so drift is comparable.
             cur_entry = None if cur_px is None else (cur_px if p["side"] == "yes" else 100 - cur_px)
             row["picks"].append({
                 "ticker": p["ticker"], "strike": p["strike"], "side": p["side"],
-                "lastPx": p["last_px"], "entry": p["entry"], "limit": p["limit"],
+                "lastPx": p["last_px"], "entry": p["entry"], "limit": limit,
+                "maxPay": max_pay, "limitState": limit_state,
+                "commissionUsd": round(count * RH_COMMISSION_CENTS / 100.0, 2),
+                "exchangeFeeUsd": round(count * RH_EXCHANGE_FEE_CENTS / 100.0, 2),
                 "edge": round(p["edge"], 4), "pModel": round(p["p_model"], 4),
                 "snapshotAt": p["snapshot_at"].isoformat() if p["snapshot_at"] else None,
                 "contracts": count,
@@ -515,11 +565,10 @@ def _trading(conn, capacity: list[dict], with_entries: bool = True) -> dict:
                 # the card prints a limit next to these, and a resting order that
                 # fills, fills there. Using entry overstated the cost by half a
                 # spread against the number printed beside it.
-                "costUsd": round(count * p["limit"] / 100.0, 2),
-                "maxLossUsd": round(count * p["limit"] / 100.0, 2),
-                "maxWinUsd": round(count * (100 - p["limit"]) / 100.0, 2)
-                             - round(count * FEE_CENTS / 100.0, 2),
-                "feeUsd": round(count * FEE_CENTS / 100.0, 2),
+                # Fees included; None when there is no current price.
+                "costUsd": cost, "maxLossUsd": cost,
+                "maxWinUsd": None if cost is None else round(count - cost, 2),
+                "feeUsd": fee,
                 "currentPx": cur_px, "currentEntry": cur_entry,
                 "currentAt": cur_at.isoformat() if cur_at else None,
                 "drift": None if cur_entry is None else cur_entry - p["entry"],
@@ -539,7 +588,7 @@ def _trading(conn, capacity: list[dict], with_entries: bool = True) -> dict:
     return {"available": True, "date": today.isoformat(),
             "entries": _entries(conn, today) if with_entries else [],
             "bankroll": ROBINHOOD_BANKROLL, "maxContracts": MAX_CONTRACTS_PER_DAY,
-            "feeCents": FEE_CENTS, "cities": cities,
+            "feeCents": RH_FEE_CENTS, "cities": cities,
             # From the Robinhood event page, 2026-08-31.
             "tradingHours": "24 hours a day, except Wednesday 3:00-3:15 AM ET",
             "webTradable": False}
