@@ -213,6 +213,23 @@ def api_record_entry(body: dict = Body(...)) -> Response:
     return _json(out)
 
 
+@app.post("/api/robinhood/entry/{entry_id}/fill")
+def api_save_fill(entry_id: int, body: dict = Body(...)) -> Response:
+    from weather_markets.db import get_connection
+    from dashboard.data_forecastex import save_fill
+    conn = get_connection()
+    try:
+        out = save_fill(conn, entry_id, body)
+    except ValueError as e:
+        return Response(json.dumps({"ok": False, "error": str(e)}),
+                        status_code=400, media_type="application/json")
+    finally:
+        conn.close()
+    _forecastex_payload.cache_clear()
+    _desk_payload.cache_clear()
+    return _json(out)
+
+
 @app.delete("/api/robinhood/entry/{entry_id}")
 def api_delete_entry(entry_id: int) -> Response:
     from weather_markets.db import get_connection

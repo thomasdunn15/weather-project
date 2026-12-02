@@ -43,3 +43,25 @@ def test_capacity_reaches_the_derivation():
     it when the capacity table is passed in."""
     src = inspect.getsource(df.record_entry)
     assert "_capacity(_backtest())" in src, "picks re-derived without capacity"
+
+
+# --- typed-in fills -----------------------------------------------------------
+def test_fill_accepts_a_real_fill_and_a_no_fill():
+    assert df.parse_fill({"contracts": 40, "avgCents": 53.5}) == (40, 53.5)
+    assert df.parse_fill({"contracts": 0, "avgCents": None}) == (0, None)
+
+
+@pytest.mark.parametrize("bad", [
+    {}, {"contracts": -1, "avgCents": 50}, {"contracts": 1.5, "avgCents": 50},
+    {"contracts": 10}, {"contracts": 10, "avgCents": 0.53},
+    {"contracts": 10, "avgCents": 100}, {"contracts": "nan", "avgCents": 50},
+    {"contracts": "inf", "avgCents": 50}, {"contracts": 10, "avgCents": "nan"}])
+def test_fill_rejects_bad_numbers(bad):
+    with pytest.raises(ValueError):
+        df.parse_fill(bad)
+
+
+def test_position_includes_the_buying_fee():
+    # 10 @ 50c + 2c fee each = $5.20; worth $6.00 at a 60c mark
+    assert df.position_usd(10, 50, 60) == (5.2, 0.8)
+    assert df.position_usd(0, 0, 60) == (0, 0)

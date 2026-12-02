@@ -329,9 +329,10 @@ def record_entry(conn, payload: dict) -> dict:
     if pick is None:
         raise ValueError(f"{ticker} {side} is not a current pick — it may have "
                          f"moved out of range since the page rendered")
+    # No live quote must not stop a REAL position being written down; the most
+    # worth paying stands in, and the true price is typed in afterwards.
     if pick["limit"] is None:
-        raise ValueError(f"no current Robinhood price for {ticker}, so there is "
-                         f"no limit to record")
+        pick["limit"] = max(1, pick["maxPay"])
 
     with conn.cursor() as cur:
         cur.execute("""
@@ -360,13 +361,59 @@ def delete_entry(conn, entry_id: int) -> dict:
     return {"ok": r is not None, "id": entry_id}
 
 
+def parse_fill(payload: dict) -> tuple[int, float | None]:
+    """(contracts, average price in cents) from the request, or ValueError.
+
+    Unlike record_entry these numbers DO come from the browser: nothing but the
+    operator knows them. 0 contracts means the order never filled.
+    """
+    try:
+        raw_n = float(payload.get("contracts"))
+        if not (raw_n.is_integer() and 0 <= raw_n <= 10_000):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("contracts must be a whole number from 0 to 10000") from None
+    if raw_n == 0:
+        return 0, None
+    try:
+        avg = float(payload.get("avgCents"))
+        # 0 < avg < 1 is almost certainly dollars (0.53) typed as cents.
+        if not 1 <= avg <= 99:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("average price must be in cents, from 1 to 99 "
+                         "(type 53, not 0.53)") from None
+    return int(raw_n), avg
+
+
+def save_fill(conn, entry_id: int, payload: dict) -> dict:
+    """Store what actually filled. Today only, like delete_entry."""
+    n, avg = parse_fill(payload)
+    with conn.cursor() as cur:
+        cur.execute("""UPDATE rh_entries SET fill_contracts=%s, fill_avg_cents=%s
+                       WHERE id=%s AND target_date=%s RETURNING id""",
+                    (n, avg, entry_id, datetime.now(timezone.utc).date()))
+        r = cur.fetchone()
+    conn.commit()
+    if r is None:
+        raise ValueError("no such trade today")
+    return {"ok": True, "id": entry_id}
+
+
+def position_usd(n: int, price: float, mark: int | None) -> tuple[float, float | None]:
+    """(cost, mark P&L), both including Robinhood's fee for buying."""
+    cost = round(n * (price + RH_FEE_CENTS) / 100.0, 2)
+    return cost, None if mark is None else round(n * mark / 100.0 - cost, 2)
+
+
 def _entries(conn, today) -> list[dict]:
     """Today's taken positions, newest first, with the CURRENT mark alongside."""
     with conn.cursor() as cur:
         cur.execute("""
             SELECT e.id, e.entered_at, e.station_id, e.fx_contract_id, e.side,
                    e.strike, e.contracts, e.limit_price_cents, e.market_last_cents,
-                   e.model_prob_yes, e.edge, e.emos_mu, e.emos_sigma, e.provisional
+                   e.model_prob_yes, e.edge, e.emos_mu, e.emos_sigma, e.provisional,
+                   e.fill_contracts, e.fill_avg_cents
             FROM rh_entries e WHERE e.target_date=%s ORDER BY e.entered_at DESC""",
             (today,))
         rows = cur.fetchall()
@@ -376,9 +423,12 @@ def _entries(conn, today) -> list[dict]:
     for st in {r[2] for r in rows}:
         latest.update(_latest_prices(conn, st, today))
     out = []
-    for (eid, at, st, tk, side, strike, n, lim, mkt, pm, edge, mu, sg, prov) in rows:
+    for (eid, at, st, tk, side, strike, n, lim, mkt, pm, edge, mu, sg, prov, fn, favg) in rows:
         cur_px, cur_at = latest.get(tk, (None, None))
         cur_entry = None if cur_px is None else (cur_px if side == "yes" else 100 - cur_px)
+        # Real fill once typed in, the recommendation until then.
+        qty, price = (n, lim) if fn is None else (fn, favg or 0)
+        cost, mark = position_usd(qty, price, cur_entry)
         # `limit` is already the price of the side taken — signals() derives it
         # from `entry`, which is px for a YES and 100-px for a NO.
         out.append({
@@ -386,10 +436,11 @@ def _entries(conn, today) -> list[dict]:
             "ticker": tk, "side": side, "strike": strike, "contracts": n,
             "limit": lim, "lastPx": mkt, "pModel": pm, "edge": edge,
             "mu": mu, "sigma": sg, "provisional": prov,
-            "costUsd": round(n * lim / 100.0, 2),
+            "fillContracts": fn, "fillAvgCents": favg,
+            "costUsd": cost,
             "currentPx": cur_px, "currentEntry": cur_entry,
             "currentAt": cur_at.isoformat() if cur_at else None,
-            "markUsd": None if cur_entry is None else round(n * (cur_entry - lim) / 100.0, 2),
+            "markUsd": mark,
         })
     return out
 

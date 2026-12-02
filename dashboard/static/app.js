@@ -2144,6 +2144,48 @@ async function rhTake(ticker, side) {
   loadForecastEx(); loadDesk();
 }
 
+// What actually filled. Robinhood has no API, so it is typed in. Drafts live
+// outside the DOM, and renders are held while a box has focus, because the 15s
+// poll rebuilds the cards and would wipe a half-typed number.
+const FILL_DRAFT = {};
+const fillBusy = () => document.activeElement && document.activeElement.classList.contains("fill-in");
+
+function fillForm(e) {
+  if (e.fillContracts === undefined) return "";      // server not restarted yet
+  const d = FILL_DRAFT[e.id] || {};
+  const n = d.contracts ?? e.fillContracts ?? "", a = d.avgCents ?? e.fillAvgCents ?? "";
+  const box = (key, val, label, step) => `<label style="font-size:12px;color:var(--text-lo)">${label}<br>` +
+    `<input class="fill-in" type="number" inputmode="decimal" min="0" step="${step}" value="${esc(String(val))}" ` +
+    `oninput="(FILL_DRAFT[${e.id}] ||= {}).${key} = this.value" onkeydown="if(event.key==='Enter')rhSaveFill(${e.id})" ` +
+    `style="width:100px;font:600 16px var(--mono);padding:8px;background:var(--bg-inset);color:var(--text-hi);border:1px solid var(--border-strong);border-radius:var(--r-sm)"></label>`;
+  return `<div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin-top:8px">` +
+    box("contracts", n, "Contracts filled", "1") + box("avgCents", a, "Avg price (¢)", "any") +
+    `<a class="rh-btn" href="#" onclick="rhSaveFill(${e.id});return false">Save</a></div>`;
+}
+
+function fillLine(e) {
+  if (e.fillContracts == null) return `<span class="warn">planned</span> <b>${e.contracts.toLocaleString()}</b> @ <b>${e.limit}¢</b>`;
+  if (e.fillContracts === 0) return `<span class="muted">not filled</span>`;
+  return `<span class="pos">filled</span> <b>${e.fillContracts.toLocaleString()}</b> @ <b>${e.fillAvgCents}¢</b>`;
+}
+
+async function rhSaveFill(id) {
+  const all = ((FX_DATA && FX_DATA.trading && FX_DATA.trading.entries) || []).concat((DESK && DESK.entries) || []);
+  const e = all.find(x => x.id === id) || {}, d = FILL_DRAFT[id] || {};
+  const val = (a, b) => { const v = a ?? b ?? ""; return v === "" ? null : Number(v); };
+  const body = { contracts: val(d.contracts, e.fillContracts), avgCents: val(d.avgCents, e.fillAvgCents) };
+  try {
+    const r = await fetch(`/api/robinhood/entry/${id}/fill`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const j = await r.json();
+    if (!j.ok) { alert(`Could not save it:\n\n${j.error || r.status}`); return; }
+  } catch (err) { alert(`Could not save it:\n\n${err}`); return; }
+  delete FILL_DRAFT[id];
+  if (fillBusy()) document.activeElement.blur();
+  loadForecastEx(); loadDesk();
+}
+
 async function rhUntake(id) {
   if (!confirm("Remove this entry? Use this only for a mis-click — it is the\nonly record that the position exists.")) return;
   try { await fetch(`/api/robinhood/entry/${id}`, { method: "DELETE" }); }
@@ -2165,14 +2207,15 @@ function rhEntry(e) {
       ${e.provisional ? `<span class="pill-status halt" title="Pressed before the decision time — the strategy had not evaluated this yet">PRE-DECISION</span>` : ""}
       <a href="#" onclick="rhUntake(${e.id});return false" style="margin-left:auto;color:var(--text-faint);text-decoration:none;font-size:15px" title="Remove (mis-click only)">✕</a>
     </div>
-    <div class="rh-order"><b>${e.contracts.toLocaleString()}</b> contracts &nbsp;·&nbsp; limit <b>${e.limit}¢</b>
+    <div class="rh-order">${fillLine(e)}
       <span style="color:var(--text-lo);font-size:12px">${esc(e.name)}</span></div>
     <div class="rh-meta">
       at entry: model ${(e.pModel * 100).toFixed(0)}% · market ${e.lastPx}% · edge ${(e.edge * 100).toFixed(0)}% · μ ${e.mu == null ? "–" : e.mu.toFixed(2)}°F<br>
-      cost $${e.costUsd.toFixed(2)} · now ${e.currentEntry == null ? "–" : e.currentEntry + "¢"}
+      cost $${e.costUsd.toFixed(2)} with fees · now ${e.currentEntry == null ? "–" : e.currentEntry + "¢"}
       ${e.markUsd == null ? "" : `· mark <span class="${e.markUsd >= 0 ? "pos" : "neg"}">${e.markUsd >= 0 ? "+" : "−"}$${Math.abs(e.markUsd).toFixed(2)}</span>`}
       ${age == null ? "" : `<span class="${age >= 10 ? "warn" : ""}" style="font-size:11px">(last trade ${age < 1 ? "just now" : age + "m ago"})</span>`}
     </div>
+    ${fillForm(e)}
   </div>`;
 }
 
@@ -2186,7 +2229,8 @@ function rhEntriesPanel(tr) {
     `mark <span class="${mark >= 0 ? "pos" : "neg"}">${mark >= 0 ? "+" : "−"}$${Math.abs(mark).toFixed(2)}</span></span></div>` +
     `<div style="padding:14px var(--rh-x) 18px;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(330px,1fr))">${es.map(rhEntry).join("")}</div>` +
     `<div style="padding:0 var(--rh-x) 18px;color:var(--text-faint);font-size:11.5px;line-height:1.6">` +
-    `These are frozen at the moment you pressed the button and stay here all day, even after the ` +
+    `Type in what actually filled; cost and mark use it once saved (0 contracts = never filled). ` +
+    `The rest is frozen at the moment you pressed the button and stays here all day, even after the ` +
     `signal moves out of range. Robinhood publishes no API for event contracts, so this is the only ` +
     `record that the position exists — the mark is our own last-trade tape, not a broker statement.</div></div>`;
 }
@@ -2308,8 +2352,9 @@ function deskEntry(e) {
   const side = e.side === "yes" ? "YES" : "NO";
   return `<div class="desk-row">
     <div class="top"><span class="strike">&gt; ${e.strike}°F</span><span class="side rh-side ${e.side}">${side}</span><span class="tag">${esc(e.name)} · ${esc(e.enteredAt.slice(11, 16))}Z</span>${e.provisional ? `<span class="pill-status halt">pre-decision</span>` : ""}</div>
-    <div class="order"><b>${e.contracts.toLocaleString()}</b> @ <b>${e.limit}¢</b> · now ${e.currentEntry == null ? "–" : e.currentEntry + "¢"} · mark <span class="${usdCls(e.markUsd)}">${usd(e.markUsd)}</span></div>
-    <div class="fine">at entry: model ${(e.pModel * 100).toFixed(0)}% · market ${e.lastPx}% · edge ${(e.edge * 100).toFixed(0)}% · cost $${e.costUsd.toFixed(2)}</div>
+    <div class="order">${fillLine(e)} · now ${e.currentEntry == null ? "–" : e.currentEntry + "¢"} · mark <span class="${usdCls(e.markUsd)}">${usd(e.markUsd)}</span></div>
+    <div class="fine">at entry: model ${(e.pModel * 100).toFixed(0)}% · market ${e.lastPx}% · edge ${(e.edge * 100).toFixed(0)}% · cost $${e.costUsd.toFixed(2)} with fees</div>
+    ${fillForm(e)}
   </div>`;
 }
 
@@ -2345,6 +2390,7 @@ function deskKalshi(k) {
 }
 
 function renderDesk() {
+  if (fillBusy()) return;
   const root = document.getElementById("desk-root");
   if (!DESK) { root.innerHTML = `<div class="wrap"><div class="loading">Loading desk…</div></div>`; return; }
   const p = DESK.picks;
@@ -2373,6 +2419,7 @@ function renderDesk() {
 }
 
 function renderForecastEx() {
+  if (fillBusy()) return;
   const root = document.getElementById("forecastex-root");
   if (!FX_DATA) { root.innerHTML = `<div class="wrap"><div class="loading">Loading Robinhood…</div></div>`; return; }
   const col = FX_DATA.collector, bt = FX_DATA.backtest, basis = FX_DATA.basis;
