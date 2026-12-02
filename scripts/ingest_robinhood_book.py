@@ -35,7 +35,7 @@ import json
 import re
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from weather_markets.forecastex import RH_CITY_SLUG, rh_url
 from weather_markets.db import get_connection
@@ -74,13 +74,20 @@ def _balanced(text: str, start: int) -> str:
     raise ValueError("unbalanced quotes object")
 
 
-def fetch_quotes(station: str, day) -> dict:
-    """symbol -> quote dict, parsed out of the server-rendered page."""
+def fetch_quotes(station: str, day, timeout: float = 30) -> tuple[dict, datetime]:
+    """(symbol -> quote dict, when the page was rendered).
+
+    Robinhood's CDN caches the page for 60s and can serve it stale for longer,
+    so the Age header is subtracted: a cached page must not look brand new.
+    """
     url = rh_url(station, day)
     if url is None:
         raise ValueError(f"no Robinhood slug for {station}")
     req = urllib.request.Request(url, headers={"User-Agent": UA})
-    raw = urllib.request.urlopen(req, timeout=30).read()
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+        age = resp.headers.get("Age") or "0"
+    as_of = datetime.now(timezone.utc) - timedelta(seconds=int(age) if age.isdigit() else 0)
     try:
         raw = gzip.decompress(raw)
     except Exception:
@@ -90,13 +97,27 @@ def fetch_quotes(station: str, day) -> dict:
         raise ValueError(f"no quotes block on {url} (page shape changed?)")
     obj = json.loads(_balanced(text, text.index('"quotes":'))
                      .encode().decode("unicode_escape"))
-    return {q["symbol"]: q for q in obj.values() if q.get("symbol")}
+    return {q["symbol"]: q for q in obj.values() if q.get("symbol")}, as_of
+
+
+def book_prices(q: dict) -> tuple:
+    """(yes_bid, yes_ask, no_bid, no_ask) in cents. 0 means no order there.
+
+    ForecastEx quotes only one side of each pair; the other leg is its
+    complement. Deriving it here keeps the NO reader from seeing NULLs.
+    """
+    yb, ya, nb, na = (_cents(q.get(k)) or None for k in (
+        "yes_bid_price", "yes_ask_price", "no_bid_price", "no_ask_price"))
+    if nb is None and ya is not None:
+        nb = 100 - ya
+    if na is None and yb is not None:
+        na = 100 - yb
+    return yb, ya, nb, na
 
 
 def ingest_city(conn, station: str, day, dry_run: bool = False) -> tuple[int, int]:
     """Returns (quotes_seen, rows_written)."""
-    quotes = fetch_quotes(station, day)
-    now = datetime.now(timezone.utc)
+    quotes, now = fetch_quotes(station, day)
     with conn.cursor() as cur:
         # Only write books for contracts we already track, so a page-shape
         # change cannot invent tickers in `contracts`.
@@ -108,14 +129,7 @@ def ingest_city(conn, station: str, day, dry_run: bool = False) -> tuple[int, in
     for sym, q in quotes.items():
         if sym not in known:
             continue
-        yb, ya = _cents(q.get("yes_bid_price")), _cents(q.get("yes_ask_price"))
-        nb, na = _cents(q.get("no_bid_price")), _cents(q.get("no_ask_price"))
-        # ForecastEx quotes only one side of each pair; the other leg is its
-        # complement. Deriving it here keeps the NO reader from seeing NULLs.
-        if nb is None and ya is not None:
-            nb = 100 - ya
-        if na is None and yb is not None:
-            na = 100 - yb
+        yb, ya, nb, na = book_prices(q)
         if yb is None and ya is None:
             continue
         rows.append((now, sym, yb, ya, nb, na))

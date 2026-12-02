@@ -17,7 +17,7 @@ BASE = "https://robinhood.com/us/en/prediction-markets/climate/events/"
 
 def test_matches_verified_live_url():
     assert rh_url("KLAX", date(2026, 8, 31)) == (
-        BASE + "los-angeles-daily-temperature-high-august-31-2026-aug-31-2026/")
+        BASE + "daily-high-temperature-in-los-angeles-august-31-2026-aug-31-2026/")
 
 
 def test_day_padding_is_asymmetric():
@@ -75,3 +75,32 @@ def test_no_book_is_none_not_zero():
     """None must not be mistaken for a zero edge — one is unknown, the other is
     a claim that the trade is exactly fair."""
     assert tradeable(0.86, "yes", None) is None
+
+
+# --- live limit ---------------------------------------------------------------
+from datetime import datetime, timedelta, timezone  # noqa: E402
+from dashboard.data_forecastex import live_limit  # noqa: E402
+
+NOW = datetime(2026, 12, 2, 15, 30, tzinfo=timezone.utc)
+
+
+def test_limit_is_the_ask_when_it_leaves_enough_edge():
+    assert live_limit(0.70, "yes", 50, NOW, NOW, 0.10) == (50, 58, "buy")
+
+
+def test_limit_never_exceeds_the_max_worth_paying():
+    assert live_limit(0.70, "yes", 59, NOW, NOW, 0.10) == (58, 58, "wait")
+
+
+def test_no_side_uses_the_complement():
+    assert live_limit(0.30, "no", 50, NOW, NOW, 0.10) == (50, 58, "buy")
+
+
+def test_stale_or_missing_quote_gives_no_limit():
+    old = NOW - timedelta(minutes=10)
+    assert live_limit(0.70, "yes", 50, old, NOW, 0.10)[0] is None
+    assert live_limit(0.70, "yes", None, NOW, NOW, 0.10)[0] is None
+
+
+def test_edge_smaller_than_costs_is_skipped():
+    assert live_limit(0.12, "yes", 5, NOW, NOW, 0.10) == (None, 0, "skip")
