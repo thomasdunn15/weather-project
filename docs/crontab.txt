@@ -228,7 +228,8 @@
 # RETIRED 2026-08-17 (docs/decisions/2026-08-17-retire-halted-cities.md) — forward-test negative on EVERY
 # config tested (raw 0.10/0.15/0.20/0.25, blend, union). halt/KORD also present.
 # 46 14 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/live_trade.py --city KORD --live >> /var/log/weather/live_trade.log 2>&1
-30 15 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/live_trade.py --city KMIA --live >> /var/log/weather/live_trade.log 2>&1
+# PAUSED 2026-12-03 (operator): account unfunded; resume only after the MIAMI EDGE BACK alert (check_miami_edge.py).
+# 30 15 * * * cd /home/tdunn/weather-project && /home/tdunn/.local/bin/uv run python scripts/live_trade.py --city KMIA --live >> /var/log/weather/live_trade.log 2>&1
 
 # PHOENIX live trading — OPERATOR OVERRIDE (MINIMAL 50-unit, raw@0.20), 2026-07-10.
 # See docs/decisions/2026-07-10-phoenix-live-override.md. 14:52 UTC = paper-signal time; tune later.
