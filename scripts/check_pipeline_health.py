@@ -9,6 +9,7 @@ Checks (in order; multiple can fire per run):
   4. Most recent Kalshi price snapshot is within 30 minutes.
   5. No uvicorn dashboard is running from outside this repo (worktree dev
      servers stack up and OOM the box).
+  6. The Polymarket reconcile job finished its last scheduled run.
 
 On any failure: append to /var/log/weather/health_alerts.log and exit 1.
 On all passing: write nothing (empty alert log = healthy pipeline).
@@ -34,6 +35,9 @@ EXPECTED_FORECAST_INIT_HOUR = 0
 STATION_ID = "KNYC"
 OBSERVATION_MAX_DAYS_BEHIND = 2     # Allow 1 day natural lag (CF6 publishes after midnight ET)
 PRICE_SNAPSHOT_MAX_AGE_MINUTES = 30
+PM_RECONCILE_OK = Path("/var/log/weather/reconcile_pm.ok")
+PM_RECONCILE_CRONS = (time(13, 12), time(20, 12))   # keep in step with docs/crontab.txt
+PM_RECONCILE_GRACE = timedelta(minutes=15)          # its 429 retries can take several minutes
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -156,6 +160,27 @@ def check_venue_freshness(now: datetime, alerts: list[str]) -> None:
             alerts.append(f"{venue}: latest price snapshot {latest_snap} older than {max_age}m")
 
 
+def check_pm_reconcile(now: datetime, alerts: list[str]) -> None:
+    """The last reconcile run that should be done by now must have succeeded.
+
+    It crashed on every run from 2026-12-01 to 12-03 and nothing said so, leaving
+    fills unrecorded and the Polymarket kill switch reading stale P&L. The marker
+    is only touched after a successful save, so a crash, a hang and a run that
+    never started all look the same here.
+    """
+    due = max(d for day in (now.date(), now.date() - timedelta(days=1))
+              for t in PM_RECONCILE_CRONS
+              if (d := datetime.combine(day, t, tzinfo=timezone.utc)) + PM_RECONCILE_GRACE <= now)
+    last_ok = (datetime.fromtimestamp(PM_RECONCILE_OK.stat().st_mtime, tz=timezone.utc)
+               if PM_RECONCILE_OK.exists() else None)
+    if last_ok is None or last_ok < due:
+        alerts.append(
+            f"Polymarket reconcile has not succeeded since it was due at {due:%Y-%m-%d %H:%M} UTC "
+            f"(last success: {last_ok:%Y-%m-%d %H:%M} UTC) — see reconcile_pm.log" if last_ok else
+            f"Polymarket reconcile due {due:%Y-%m-%d %H:%M} UTC has no recorded success — "
+            f"see reconcile_pm.log")
+
+
 def check_stray_dashboards(now: datetime, alerts: list[str]) -> None:
     """Only the repo's own dashboard should be running.
 
@@ -195,6 +220,7 @@ def main() -> None:
     check_observation_freshness(now, alerts)
     check_price_snapshot_freshness(now, alerts)
     check_venue_freshness(now, alerts)
+    check_pm_reconcile(now, alerts)
     check_stray_dashboards(now, alerts)
 
     if not alerts:
