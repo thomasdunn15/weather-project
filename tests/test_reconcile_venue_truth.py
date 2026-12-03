@@ -54,3 +54,45 @@ def test_books_venue_fill_cost_and_fees_to_the_cent():
 def test_waits_for_finalized_market_and_skips_orders_kalshi_dropped():
     assert book("OPEN", "o187")["status"] == "not_finalized"
     assert book("T187", "gone")["status"] == "venue_unavailable"
+
+
+def _pm():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import reconcile_pm_trades
+    return reconcile_pm_trades
+
+
+def _pm_trade(slug, **kw):
+    return {"type": "ACTIVITY_TYPE_TRADE", "trade": {"marketSlug": slug, **kw}}
+
+
+def _pm_res(slug, payout, cost):
+    return {"type": "ACTIVITY_TYPE_POSITION_RESOLUTION", "positionResolution": {
+        "marketSlug": slug, "afterPosition": {},
+        "beforePosition": {"cashValue": {"value": payout}, "cost": {"value": cost}}}}
+
+
+def test_pm_account_total_counts_early_closes_rebates_and_other_bets():
+    pm = _pm()
+    rebate = {"commissionNotionalCollected": {"value": "-0.45"}}
+    acts = [
+        _pm_trade("aug23", isAggressor=True, realizedPnl={"value": "-10.15"},
+                  passiveExecution=rebate),                      # counterparty's rebate: ignore
+        _pm_trade("aug23", isAggressor=False, passiveExecution=rebate),  # ours: count
+        _pm_res("aug23", "150", "90"),
+        _pm_res("parlay", "0", "100"),                           # not the bot's
+        _pm_trade("still-open", isAggressor=True, realizedPnl={"value": "2"}),
+    ]
+    res = pm.collect_resolutions(acts)
+    assert round(res["aug23"]["realized_c"]) == 5030
+    assert round(pm.account_realized_cents(acts, res)) == 5030 - 10000 + 200
+
+
+def test_pm_cash_side_uses_buying_power_plus_open_cost():
+    pm = _pm()
+    bal = [{"buyingPower": 1408.667, "currentBalance": 1417.677, "openOrders": 0}]
+    pos = {"a": {"cost": {"value": "2.4630"}}, "b": {"cost": {"value": "2.0920"}}}
+    assert round(pm.cash_realized_cents(bal, pos, 102000), 1) == 39322.2
+    assert pm.cash_realized_cents([{**bal[0], "openOrders": 5}], pos, 102000) is None

@@ -95,6 +95,46 @@ def collect_executions(activities: list[dict]) -> dict:
     return out
 
 
+def collect_closes(activities: list[dict]) -> dict:
+    """market_slug -> cents booked BEFORE resolution: early closes and maker rebates.
+
+    A resolution record only covers what was still held at the end, so both were
+    missing from the total. On 2026-08-23 that was -$10.15 and +$0.45. The
+    close's fee is already inside realizedPnl.
+    """
+    out: dict[str, float] = defaultdict(float)
+    for a in activities:
+        t = a.get("trade")
+        if a.get("type") != "ACTIVITY_TYPE_TRADE" or not t:
+            continue
+        out[t["marketSlug"]] += float((t.get("realizedPnl") or {}).get("value") or 0) * 100.0
+        if t.get("isAggressor") is False:      # our order was the resting one
+            fee = ((t.get("passiveExecution") or {}).get("commissionNotionalCollected")
+                   or {}).get("value")
+            out[t["marketSlug"]] -= min(0.0, float(fee or 0)) * 100.0
+    return out
+
+
+def account_realized_cents(activities: list[dict], resolutions: dict) -> float:
+    """Realized P&L of the WHOLE account, hand-placed bets included."""
+    return (sum(r["realized_c"] for r in resolutions.values())
+            + sum(c for slug, c in collect_closes(activities).items()
+                  if slug not in resolutions))
+
+
+def cash_realized_cents(balances: list[dict], positions: dict, deposits_c: float) -> float | None:
+    """The same P&L from the account's own money: buying power, plus what open
+    positions cost, minus deposits. buyingPower excludes short collateral, which
+    currentBalance counts. None while money is tied up in resting orders or
+    unsettled, because then buying power understates what we have."""
+    if any(float(b.get("openOrders") or 0) or float(b.get("unsettledFunds") or 0)
+           for b in balances):
+        return None
+    cash = sum(float(b["buyingPower"]) for b in balances)
+    cost = sum(float(p["cost"]["value"]) for p in positions.values())
+    return (cash + cost) * 100.0 - deposits_c - PROMO_CREDIT_CENTS
+
+
 def collect_resolutions(activities: list[dict]) -> dict:
     """market_slug -> {net, cost_c, realized_c, fee_c} from the VENUE's own
     POSITION_RESOLUTION records.
@@ -115,6 +155,7 @@ def collect_resolutions(activities: list[dict]) -> dict:
     Reading `realized` straight from the venue removes bracket semantics, fill
     attribution, fee modelling and settlement-source questions in one move.
     """
+    closes = collect_closes(activities)
     out: dict[str, dict] = {}
     for a in activities:
         if a.get("type") != "ACTIVITY_TYPE_POSITION_RESOLUTION":
@@ -137,7 +178,7 @@ def collect_resolutions(activities: list[dict]) -> dict:
         out[pr["marketSlug"]] = {
             "net": float(before.get("netPositionDecimal") or 0),
             "cost_c": cost_c,
-            "realized_c": payout_c - cost_c,
+            "realized_c": payout_c - cost_c + closes.get(pr["marketSlug"], 0.0),
             "fee_c": fee_c,
         }
     return out
@@ -182,12 +223,14 @@ def main() -> int:
         # Gather the cash figures here too — the client is closed below, and
         # the cross-check that uses them runs after the DB work.
         try:
-            cash_c = sum(float(b["currentBalance"]) for b in
-                         client.get_balance()["balances"]) * 100.0
-            deposits_c = venue_deposits_cents(activities)
+            implied_c = cash_realized_cents(client.get_balance()["balances"],
+                                            client.get_positions().get("positions") or {},
+                                            venue_deposits_cents(activities))
+            if implied_c is None:
+                print("(cash cross-check skipped: resting orders or unsettled funds)")
         except Exception as e:
             print(f"(cash cross-check unavailable: {type(e).__name__}: {e})")
-            cash_c = deposits_c = None
+            implied_c = None
     finally:
         client.close()
     print(f"found executions for {len(execs)} order(s), "
@@ -264,17 +307,18 @@ def main() -> int:
         # operator noticing a number looked off, not by us. The account balance
         # is the one figure the venue cannot state two ways, so reconcile to it
         # and say so out loud when they disagree.
-        if cash_c is not None:
-            implied_c = cash_c - deposits_c - PROMO_CREDIT_CENTS
-            drift_c = total - implied_c
-            print(f"venue cash ${cash_c/100:,.2f} - deposits ${deposits_c/100:,.2f} "
-                  f"- promo ${PROMO_CREDIT_CENTS/100:.2f} = ${implied_c/100:+,.2f} implied")
-            print(f"drift vs per-trade sum: ${drift_c/100:+,.2f}")
+        # Compare like with like: cash covers hand-placed bets too, so the trade
+        # side must as well. The bot-only total above still drives the kill switch.
+        if implied_c is not None:
+            account_c = account_realized_cents(activities, resolutions)
+            drift_c = account_c - implied_c
+            print(f"whole account ${account_c/100:+,.2f} = bot ${total/100:+,.2f} "
+                  f"+ other bets ${(account_c - total)/100:+,.2f}; cash says ${implied_c/100:+,.2f}")
+            print(f"drift: ${drift_c/100:+,.2f}")
             if abs(drift_c) > DRIFT_ALERT_CENTS:
                 send_alert(
-                    f"Polymarket P&L drift ${drift_c/100:+,.2f}: per-trade sum says "
-                    f"${total/100:+,.2f}, cash says ${implied_c/100:+,.2f}. "
-                    f"The cash figure is the trustworthy one.",
+                    f"Polymarket P&L drift ${drift_c/100:+,.2f}: all bets on the account "
+                    f"sum to ${account_c/100:+,.2f}, cash says ${implied_c/100:+,.2f}.",
                     severity="warning", source="reconcile_pm_trades")
 
         if a.apply and updates:
