@@ -1972,9 +1972,10 @@ function rhCost(p) {
 }
 
 function bookAge(p) {
-  if (!p.bookAt) return "";
-  const s = Math.max(0, Math.round((Date.now() - new Date(p.bookAt)) / 1000));
-  return ` <span class="${s > 180 ? "warn" : ""}" style="font-size:11px">(quote ${s < 120 ? s + "s" : Math.round(s / 60) + "m"} old)</span>`;
+  const at = p.quoteAt || p.bookAt;
+  if (!at) return "";
+  const s = Math.max(0, Math.round((Date.now() - new Date(at)) / 1000));
+  return ` <span class="${s >= 600 ? "warn" : ""}" style="font-size:11px">(quote ${s < 120 ? s + "s" : Math.round(s / 60) + "m"} old)</span>`;
 }
 
 function rhPick(p, city) {
@@ -2118,7 +2119,13 @@ function markLine(e) {
   const age = e.currentAt == null ? null : Math.round((Date.now() - new Date(e.currentAt)) / 60000);
   return `now ${e.currentEntry == null ? "–" : e.currentEntry + "¢"}` +
     (e.markSource === "trade" && age != null ? ` <span class="${age >= 10 ? "warn" : ""}">(last trade ${age < 1 ? "just now" : age + "m ago"})</span>` : "") +
-    ` · profit <span class="${usdCls(e.markUsd)}">${usd(e.markUsd)}</span>`;
+    ` · profit <span class="${usdCls(e.markUsd)}">${usd(e.markUsd)}</span>` + quoteAge(e);
+}
+// When Robinhood's price last moved. Old can mean quiet, or that its page is behind.
+function quoteAge(e) {
+  if (!e.quoteAt || e.markSource !== "bid") return "";
+  const m = Math.max(0, Math.round((Date.now() - new Date(e.quoteAt)) / 60000));
+  return m >= 10 ? ` <span class="warn">price ${m}m old, check the app</span>` : ` <span class="muted">price ${m < 1 ? "just changed" : m + "m old"}</span>`;
 }
 // Robinhood's own way of counting: last trade, before fees.
 function appLine(e) {
@@ -2283,7 +2290,7 @@ function deskPick(p, c) {
   const pay = p.ask == null ? null : p.ask;
   const real = p.askEdge == null ? "" :
     ` · real edge <b class="${p.askEdge > 0 ? "pos" : "neg"}">${p.askEdge >= 0 ? "+" : "−"}${(Math.abs(p.askEdge) * 100).toFixed(0)}%</b>`;
-  const ageMin = p.bookAt == null ? null : Math.round((Date.now() - new Date(p.bookAt)) / 60000);
+  const qAt = p.quoteAt || p.bookAt, ageMin = qAt == null ? null : Math.round((Date.now() - new Date(qAt)) / 60000);
   return `<div class="desk-row">
     <div class="top"><span class="strike">&gt; ${p.strike}°F</span><span class="side rh-side ${p.side}">BUY ${side}</span><span class="tag">${esc(c.name)}</span></div>
     <div class="order"><b>${p.contracts.toLocaleString()}</b> contracts · ${rhLimit(p)}</div>

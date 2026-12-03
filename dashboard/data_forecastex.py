@@ -235,7 +235,7 @@ MAX_BOOK_AGE_S = 180
 RH_FEE_CENTS = RH_COMMISSION_CENTS + RH_EXCHANGE_FEE_CENTS
 
 
-_BOOK_CACHE: dict = {}      # (station, date) -> [checked at, book, newest quote, last trades]
+_BOOK_CACHE: dict = {}      # (station, date) -> [checked at, book, newest quote, last trades, quote times]
 
 
 def _live_book(conn, station: str, target_date) -> dict:
@@ -260,7 +260,9 @@ def _live_book(conn, station: str, target_date) -> dict:
             return hit[1]
         book = {s: (*rh.book_prices(q), as_of) for s, q in quotes.items()}
         last = {s: rh._cents(q.get("last_trade_price")) or None for s, q in quotes.items()}
-        _BOOK_CACHE[(station, target_date)] = [time.monotonic(), book, newest, last]
+        _BOOK_CACHE[(station, target_date)] = [
+            time.monotonic(), book, newest, last,
+            {s: q.get("updated_at") for s, q in quotes.items()}]
         return book
     except Exception as e:
         print(f"robinhood live book {station}: {type(e).__name__}: {e}")
@@ -482,6 +484,7 @@ def _entries(conn, today) -> list[dict]:
             "currentAt": cur_at.isoformat() if cur_at else None,
             "markUsd": mark, "markSource": src,
             "appPx": app_px,
+            "quoteAt": seen[4].get(tk) if seen else None,   # when this price last changed
             "appUsd": None if app_px is None else round(qty * (app_px - price) / 100.0, 2),
         })
     return out
@@ -627,6 +630,9 @@ def _trading(conn, capacity: list[dict], with_entries: bool = True) -> dict:
         except Exception as e:                  # ladder is a nicety, not the point
             row["ladderError"] = f"{type(e).__name__}: {e}"
 
+        seen = _BOOK_CACHE.get((station, today))
+        quote_at = seen[4] if seen else {}
+        row["quoteAt"] = (seen[2] or None) if seen else None    # newest change in this city
         n = len(picks or [])
         for p in (picks or []):
             # Even dollar split of the day's contract budget, then bounded by the
@@ -668,6 +674,7 @@ def _trading(conn, capacity: list[dict], with_entries: bool = True) -> dict:
                 # Robinhood's book for the side being bought.
                 "bid": bid, "ask": ask,
                 "bookAt": book_at.isoformat() if book_at else None,
+                "quoteAt": quote_at.get(p["ticker"]),
                 "askEdge": tradeable(p["p_model"], p["side"], ask),
                 "askCostUsd": None if ask is None else round(count * ask / 100.0, 2),
             })

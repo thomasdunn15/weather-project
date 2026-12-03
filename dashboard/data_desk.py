@@ -98,13 +98,22 @@ def _kalshi_block(live: dict) -> dict:
             "todayUsed": risk.get("todayUsed"), "todayKill": risk.get("todayKill")}
 
 
+RH_OLD_S = 600
+
+
 def _rh_feed(tr: dict, now: datetime) -> dict:
-    """Age of the oldest Robinhood quote on the page (its site refreshes ~1/min)."""
-    ats = [p["bookAt"] for c in tr.get("cities") or [] for p in c.get("picks") or [] if p.get("bookAt")]
-    ats += [e["currentAt"] for e in tr.get("entries") or [] if e.get("markSource") == "bid" and e.get("currentAt")]
-    age = max((now - datetime.fromisoformat(min(ats))).total_seconds(), 0) if ats else None
-    return {"name": "Robinhood", "ageS": None if age is None else int(age),
-            "live": age is not None and age < 180, "note": None if ats else "no quotes"}
+    """How long since any Robinhood price changed, for the quietest city shown.
+
+    The page's own render time is no use: it can be new and carry old prices.
+    """
+    ats = [c["quoteAt"] for c in tr.get("cities") or [] if c.get("quoteAt")]
+    if not ats:
+        return {"name": "Robinhood", "ageS": None, "live": False, "note": "no quotes"}
+    age = int(max((now - datetime.fromisoformat(a)).total_seconds() for a in ats))
+    age = max(age, 0)
+    old = age >= RH_OLD_S
+    return {"name": "Robinhood", "ageS": age, "live": not old,
+            "note": "check the Robinhood app" if old else None}
 
 
 def _health(live: dict, fx: dict, pm: dict, kalshi: dict, pmb: dict) -> dict:
