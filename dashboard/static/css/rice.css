@@ -105,4 +105,5 @@ main { view-transition-name: work; position: relative; z-index: 1; }
 @media (max-width: 520px) { .fm text { font-size: 18px; } .fm .k-dot { r: 6px; } .fm .m-line { stroke-width: 3.5; } .desk-health .dot { display: none; } }
 
 .feeds { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 13px; color: var(--text-lo); font-variant-numeric: tabular-nums; }
+.desk-block .h .m { text-align: right; }
 .feeds b { font-weight: 600; }

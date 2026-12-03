@@ -2109,6 +2109,15 @@ function markLine(e) {
     (e.markSource === "trade" && age != null ? ` <span class="${age >= 10 ? "warn" : ""}">(last trade ${age < 1 ? "just now" : age + "m ago"})</span>` : "") +
     ` · profit <span class="${usdCls(e.markUsd)}">${usd(e.markUsd)}</span>`;
 }
+// Robinhood's own way of counting: last trade, before fees.
+function appLine(e) {
+  return e.appPx == null ? "" : `Robinhood's way: last trade ${e.appPx}¢ · profit before fees <span class="${usdCls(e.appUsd)}">${usd(e.appUsd)}</span>`;
+}
+function appTotal(es) {
+  if (!es.length || es.some(e => e.appUsd == null)) return "";
+  const t = es.reduce((a, e) => a + e.appUsd, 0);
+  return `<br>Robinhood's way <span class="${usdCls(t)}">${usd(t)}</span>`;
+}
 
 function fillLine(e) {
   if (e.fillContracts == null) return `<span class="warn">planned</span> <b>${e.contracts.toLocaleString()}</b> @ <b>${e.limit}¢</b>`;
@@ -2158,7 +2167,7 @@ function rhEntry(e) {
       <span style="color:var(--text-lo);font-size:12px">${esc(e.name)}</span></div>
     <div class="rh-meta">
       at entry: model ${(e.pModel * 100).toFixed(0)}% · market ${e.lastPx}% · edge ${(e.edge * 100).toFixed(0)}% · μ ${e.mu == null ? "–" : e.mu.toFixed(2)}°F<br>
-      cost $${e.costUsd.toFixed(2)} with fees · ${markLine(e)}
+      cost $${e.costUsd.toFixed(2)} with fees · ${markLine(e)}<br>${appLine(e)}
     </div>
     ${fillForm(e)}
   </div>`;
@@ -2171,7 +2180,7 @@ function rhEntriesPanel(tr) {
   const mark = es.reduce((a, e) => a + (e.markUsd || 0), 0);
   return `<div class="panel"><div class="panel-h"><h3>Taken today</h3>` +
     `<span class="meta">${es.length} position${es.length > 1 ? "s" : ""} · $${total.toFixed(2)} spent · ` +
-    `profit <span class="${mark >= 0 ? "pos" : "neg"}">${mark >= 0 ? "+" : "−"}$${Math.abs(mark).toFixed(2)}</span></span></div>` +
+    `profit <span class="${mark >= 0 ? "pos" : "neg"}">${mark >= 0 ? "+" : "−"}$${Math.abs(mark).toFixed(2)}</span>${appTotal(es)}</span></div>` +
     `<div style="padding:14px var(--rh-x) 18px;display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(330px,1fr))">${es.map(rhEntry).join("")}</div>` +
     `<div style="padding:0 var(--rh-x) 18px;color:var(--text-faint);font-size:11.5px;line-height:1.6">` +
     `Type in what actually filled; cost and mark use it once saved (0 contracts = never filled). ` +
@@ -2290,6 +2299,7 @@ function deskEntry(e) {
     <div class="top"><span class="strike">&gt; ${e.strike}°F</span><span class="side rh-side ${e.side}">${side}</span><span class="tag">${esc(e.name)} · ${esc(e.enteredAt.slice(11, 16))}Z</span>${e.provisional ? `<span class="pill-status halt">pre-decision</span>` : ""}</div>
     <div class="order">${fillLine(e)} · ${markLine(e)}</div>
     <div class="fine">cost $${e.costUsd.toFixed(2)} with fees</div>
+    <div class="fine">${appLine(e)}</div>
     ${fillForm(e)}
   </div>`;
 }
@@ -2395,7 +2405,7 @@ function renderDesk() {
       <div class="stack">${block("Robinhood picks", esc(p.date || ""), pickBlocks)}
         ${block("Today's log", "UTC", deskLog(DESK))}</div>
       <div class="stack">
-        ${block("Taken on Robinhood", entries.length ? `${entries.length} for $${cost.toFixed(2)}, profit <span class="${usdCls(mark)}">${usd(mark)}</span>` : "none today",
+        ${block("Taken on Robinhood", entries.length ? `${entries.length} for $${cost.toFixed(2)}, profit <span class="${usdCls(mark)}">${usd(mark)}</span>${appTotal(entries)}` : "none today",
           entries.length ? entries.map(deskEntry).join("") : `<div class="empty">Nothing recorded today. Press <b>I took this</b> on a pick after you enter it.</div>`)}
         ${block("Kalshi Miami", `runs ${esc(DESK.kalshi.decisionUtc)} UTC`, deskKalshi(DESK.kalshi))}
         ${block("Polymarket Miami", `runs ${esc(DESK.polymarket.decisionUtc)} UTC`, deskPolymarket(DESK.polymarket))}

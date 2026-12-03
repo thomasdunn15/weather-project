@@ -235,7 +235,7 @@ MAX_BOOK_AGE_S = 180
 RH_FEE_CENTS = RH_COMMISSION_CENTS + RH_EXCHANGE_FEE_CENTS
 
 
-_BOOK_CACHE: dict = {}
+_BOOK_CACHE: dict = {}      # (station, date) -> [checked at, book, newest quote, last trades]
 
 
 def _live_book(conn, station: str, target_date) -> dict:
@@ -251,11 +251,21 @@ def _live_book(conn, station: str, target_date) -> dict:
     try:
         import ingest_robinhood_book as rh
         quotes, as_of = rh.fetch_quotes(station, target_date, timeout=5)
+        # Robinhood serves several copies of this page and some hold quotes 10+
+        # minutes old under a fresh Age header. A copy older than one already
+        # seen is dropped; the kept book ages until a newer copy turns up.
+        newest = max((q.get("updated_at") or "" for q in quotes.values()), default="")
+        if hit and newest < hit[2]:
+            hit[0] = time.monotonic()
+            return hit[1]
         book = {s: (*rh.book_prices(q), as_of) for s, q in quotes.items()}
-        _BOOK_CACHE[(station, target_date)] = (time.monotonic(), book)
+        last = {s: rh._cents(q.get("last_trade_price")) or None for s, q in quotes.items()}
+        _BOOK_CACHE[(station, target_date)] = [time.monotonic(), book, newest, last]
         return book
     except Exception as e:
         print(f"robinhood live book {station}: {type(e).__name__}: {e}")
+        if hit:
+            return hit[1]           # carries its own time, so it can not pass as new
         return _latest_book(conn, station, target_date)
 
 
@@ -454,6 +464,11 @@ def _entries(conn, today) -> list[dict]:
         # Real fill once typed in, the recommendation until then.
         qty, price = (n, lim) if fn is None else (fn, favg or 0)
         cost, mark = position_usd(qty, price, cur_entry)
+        # Robinhood's own screen: last trade, and profit before fees.
+        seen = _BOOK_CACHE.get((st, today))
+        last = seen[3].get(tk) if seen else None
+        last = cur_px if last is None else last
+        app_px = None if last is None else (last if side == "yes" else 100 - last)
         # `limit` is already the price of the side taken — signals() derives it
         # from `entry`, which is px for a YES and 100-px for a NO.
         out.append({
@@ -466,6 +481,8 @@ def _entries(conn, today) -> list[dict]:
             "currentPx": cur_px, "currentEntry": cur_entry,
             "currentAt": cur_at.isoformat() if cur_at else None,
             "markUsd": mark, "markSource": src,
+            "appPx": app_px,
+            "appUsd": None if app_px is None else round(qty * (app_px - price) / 100.0, 2),
         })
     return out
 
