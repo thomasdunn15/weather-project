@@ -252,3 +252,24 @@ class TestGoldenJsOnly:
         assert mkt["missed"] == 0 and mkt["filled"] == mkt["total"]   # taker always fills
         # ~75% fill rate (allow noise on n=40)
         assert 0.6 <= pi["filled"] / (pi["filled"] + pi["missed"]) <= 0.9
+
+
+@pytest.mark.parametrize("pos,blend_p,won,bid,ask,raw_entry,want_entry", [
+    # raw bought YES at 20; blend flips to NO, which costs 100 - bid = 82
+    ("BUY_YES", 0.05, False, 18, 20, 20, 82),
+    # raw bought NO at 82; blend flips to YES, which costs the ask = 20
+    ("BUY_NO", 0.60, False, 18, 20, 82, 20),
+])
+def test_flipped_blend_pays_the_price_of_the_side_it_buys(
+        js, pos, blend_p, won, bid, ask, raw_entry, want_entry):
+    trade = {"date": "2026-06-10", "bracket": "B", "pos": pos, "side": pos[4:],
+             "modelP": 0.5 if pos == "BUY_YES" else 0.02, "blendP": blend_p, "mktP": 0.19,
+             "edge": 0, "entry": raw_entry, "marketYesBid": bid, "marketYesAsk": ask,
+             "qty": 1, "fill": "filled", "won": won, "pnl": 0}
+    res = js.call("jsComputeSim", [trade], {**JS_BASE_PARAMS, "strategy": "blend", "edgeFilter": 0.05})
+    assert res["tradeRecords"][0]["entry"] == want_entry
+    assert res["tradeRecords"][0]["stratWon"] is True
+    # no quote for the flipped side: refuse to price it
+    res = js.call("jsComputeSim", [{**trade, "marketYesBid": None, "marketYesAsk": None}],
+                  {**JS_BASE_PARAMS, "strategy": "blend", "edgeFilter": 0.05})
+    assert res["filled"] == 0

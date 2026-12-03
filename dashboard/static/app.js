@@ -451,7 +451,18 @@ function jsComputeSim(trades, params) {
     // For blend / union mode, recompute the side from sign of selected edge.
     // t.pos was the raw model's decision and may flip.
     const stratSide = edgeSel > 0 ? "BUY_YES" : "BUY_NO";
-    const crossEntry = t.entry;
+    // t.entry is the price of the RAW side. When the side flips, price the side
+    // actually bought: YES at the ask, NO at 100 − bid.
+    let crossEntry = t.entry;
+    if (stratSide !== t.pos) {
+      const quote = stratSide === "BUY_YES" ? t.marketYesAsk : t.marketYesBid;
+      if (quote == null) {
+        tradeRecords.push({ ...t, fill: "skipped", computedQty: 0, computedPnl: 0,
+                            stratEdge: edgeSel, stratP: pSel });
+        continue;
+      }
+      crossEntry = stratSide === "BUY_YES" ? quote : 100 - quote;
+    }
     if (crossEntry < minEntry) {
       tradeRecords.push({ ...t, fill: "below-min", computedQty: 0, computedPnl: 0,
                           stratEdge: edgeSel, stratP: pSel });
@@ -472,8 +483,8 @@ function jsComputeSim(trades, params) {
     }
     nFiltered++;
     // Execution: pick entry price.
-    //   crossEntry = t.entry which is already the cross price (ask for BUY_YES,
-    //   100−bid for BUY_NO) from paper_trades.
+    //   crossEntry is the cross price of the side bought (ask for BUY_YES,
+    //   100−bid for BUY_NO).
     //   - post_inside_spread: post a limit order 1¢ inside the bid-ask spread.
     //     Saves up to spread−1 cents; assumes 100% fill (optimistic).
     //   - market: just buy at the ask (cross the spread). No improvement.
