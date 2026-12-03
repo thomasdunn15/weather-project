@@ -79,7 +79,9 @@ def simulate(rows, *, prob_field, edge_field, edge_filter,
     pnls = []; n_won = 0; n_filtered = 0
     for r in rows:
         if abs(r[edge_field]) < edge_filter: continue
-        e = r["entry"]
+        # price the side actually bought; blend can flip the logged raw side
+        e = r["entry"] if edge_field != "edge_blend" else (
+            r["ask"] if r["edge_blend"] > 0 else 100 - r["bid"])
         if post_inside_spread and r["ask"] > r["bid"] + 1:
             e = max(1, e - (r["ask"] - r["bid"] - 1))
         if e <= 0 or e >= 100: continue
