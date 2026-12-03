@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import time
 from collections import defaultdict
+from pathlib import Path
 
 from weather_markets.alerts import send_alert
 from weather_markets.db import get_connection
@@ -29,6 +30,9 @@ from weather_markets.polymarket import PolymarketClient
 
 FEE_NOTE = "fees are PM's commissionNotionalCollected, already netted out"
 
+
+# Touched only after a successful --apply; check_pipeline_health.py alerts if it goes stale.
+OK_MARKER = Path("/var/log/weather/reconcile_pm.ok")
 
 PAGE_PAUSE_S = 1.0
 RETRY_WAITS_S = (15, 45, 90)     # on a 429; the limit clears in about a minute
@@ -334,6 +338,8 @@ def main() -> int:
             print(f"\napplied {len(updates)} row(s)")
         elif updates:
             print(f"\nDRY RUN — {len(updates)} row(s) would change. Add --apply.")
+        if a.apply:
+            OK_MARKER.touch()
     finally:
         conn.close()
     return 0
