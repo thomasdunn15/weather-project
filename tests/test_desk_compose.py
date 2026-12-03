@@ -12,7 +12,7 @@ LIVE = {
     "killArmed": True,
     "balance": 2294.32,
     "openOrders": {"count": 2, "contracts": 1000},
-    "alerts": [{"lvl": "warn", "msg": "Miami HALTED — FX_KMIA present: retired venue"}],
+    "alerts": [{"lvl": "ok", "msg": "All systems nominal."}],
     "cities": [
         {"code": "KMIA", "venue": "PM", "status": "active", "realized": 94.38},
         {"code": "KMIA", "venue": "K", "status": "active", "realized": 3151.47,
@@ -27,7 +27,8 @@ FX = {
                             "state": "trade", "preview": False, "rhUrl": "https://x/",
                             "note": "mu=75", "capacity": 1325, "warning": None,
                             "picks": [{"ticker": "UHLAX_090326_76", "side": "no"}],
-                            "ladder": [{"strike": 76}]}],
+                            "mu": 75.0, "sigma": 1.0,
+                            "ladder": [{"strike": 76, "pModel": .07, "ticker": "x", "edge": .1}]}],
                 "entries": [{"id": 1, "ticker": "UHLAX_090326_76"}]},
 }
 PM = {"probe": {"halted": False, "halt_text": None, "cumulative_realized_cents": 9438.31,
@@ -37,11 +38,12 @@ ORDER = {"placedAt": "2026-09-03T14:47:02+00:00", "ticker": "tc-temp-miahigh-202
          "filled": 0.0, "fillAvg": None, "settlement": None, "realizedCents": None}
 
 
-def test_picks_and_entries_pass_through_without_the_ladder():
+def test_picks_and_entries_pass_through_with_a_chart_only_ladder():
     d = compose(LIVE, FX, PM, [], now=T_LATE)
     c = d["picks"]["cities"][0]
     assert c["code"] == "KLAX" and c["picks"][0]["ticker"] == "UHLAX_090326_76"
-    assert "ladder" not in c, "the Desk does not carry the ladder"
+    assert c["ladder"] == [{"strike": 76, "pModel": .07, "bid": None, "ask": None,
+                            "currentPx": None, "pick": None}], "only what the chart draws"
     assert d["entries"] == FX["trading"]["entries"]
 
 
@@ -64,11 +66,10 @@ def test_polymarket_states():
     assert compose(LIVE, FX, halted, [full], now=T_LATE)["polymarket"]["state"] == "halted"
 
 
-def test_health_is_ok_when_everything_is_and_ignores_retired_FX_holds():
+def test_health_is_ok_when_everything_is_and_ok_alerts_are_not_warnings():
     h = compose(LIVE, FX, PM, [], now=T_LATE)["health"]
     assert h["level"] == "ok"
     assert all(i["level"] == "ok" for i in h["items"])
-    assert not any("FX_" in i["text"] for i in h["items"])
 
 
 def test_health_worst_wins():
@@ -78,16 +79,16 @@ def test_health_worst_wins():
     assert compose(disarmed, FX, PM, [], now=T_LATE)["health"]["level"] == "bad"
     stale = {**FX, "collector": {"staleMinutes": 45}}
     h = compose(LIVE, stale, PM, [], now=T_LATE)["health"]
-    assert h["level"] == "warn" and any("tape" in i["text"] for i in h["items"])
+    assert h["level"] == "warn" and any("Robinhood" in i["text"] for i in h["items"])
     crit = {**LIVE, "alerts": [{"lvl": "critical", "msg": "KMIA cumulative below kill"}]}
     assert compose(crit, FX, PM, [], now=T_LATE)["health"]["level"] == "bad"
 
 
-def test_stale_marks_only_matter_with_open_contracts():
+def test_a_quiet_market_is_not_a_stale_feed():
     idle = {**LIVE, "live": {"connected": True, "ageMs": 40 * 60_000}, "openOrders": {"count": 0, "contracts": 0}}
     assert compose(idle, FX, PM, [], now=T_LATE)["health"]["level"] == "ok"
     holding = {**idle, "openOrders": {"count": 1, "contracts": 500}}
-    assert compose(holding, FX, PM, [], now=T_LATE)["health"]["level"] == "warn"
+    assert compose(holding, FX, PM, [], now=T_LATE)["health"]["level"] == "ok"
 
 
 def test_missing_upstream_pieces_degrade_not_crash():

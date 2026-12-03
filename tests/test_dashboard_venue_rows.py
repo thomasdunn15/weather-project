@@ -29,24 +29,17 @@ def test_venue_city_cards_match_their_traders():
     numbers restated in the dashboard — a drifting card is a lying kill switch."""
     import sys
     sys.path.insert(0, "scripts")
-    import live_trade_forecastex as fx
     from dashboard.data_live import _venue_city_cards
     from dashboard.data_polymarket import _LIVE as pm
 
     cards = {(c["venue"], c["code"]): c for c in _venue_city_cards({})}
-    assert set(cards) == {("PM", pm.STATION)} | {("FX", c) for c in fx.CITY_CONFIG}
+    assert set(cards) == {("PM", pm.STATION)}
 
     p = cards[("PM", pm.STATION)]
     assert p["risk"]["cumKill"] == int(abs(pm.CUMULATIVE_KILL_CENTS) / 100)
     assert p["risk"]["todayKill"] == int(pm.DAILY_SPEND_CAP_CENTS / 100)
     assert p["risk"]["todayLabel"] == "Today spend"   # a SPEND cap, not a loss limit
     assert p["edgeThresh"] == f"{int(pm.EDGE_THRESHOLD * 100)}%"
-
-    for code, cfg in fx.CITY_CONFIG.items():
-        c = cards[("FX", code)]
-        assert c["risk"]["cumKill"] == int(fx.CUMULATIVE_KILL_DOLLARS)
-        assert c["risk"]["todayKill"] == int(cfg["daily_loss_limit_dollars"])
-        assert c["edgeThresh"] == f"{int(cfg['edge_threshold'] * 100)}%"
 
 
 def test_retired_kalshi_cities_get_no_card():
@@ -67,8 +60,7 @@ def _payload():
 
 def test_unrealized_tracks_live_positions_not_cached_recon():
     """Unrealized must be marked off the live positions, NOT copied from
-    _kalshi_reconciliation — that call is cached 60s, so taking its number froze
-    this column for a minute at a time while the positions table ticked live."""
+    a slower cached source, or it freezes while the positions table ticks."""
     d = _payload()
     live_unreal = round(sum(p["unreal"] for p in d["positions"]), 2)
     t, c = d["today"], d["cumulative"]
@@ -83,6 +75,8 @@ def test_city_card_unrealized_matches_its_positions():
     d = _payload()
     per_city = {}
     for p in d["positions"]:
+        if p["venue"] != "K":
+            continue
         per_city[p["city"]] = per_city.get(p["city"], 0.0) + p["unreal"]
     for c in d["cities"]:
         if c["venue"] == "K":
@@ -92,11 +86,21 @@ def test_city_card_unrealized_matches_its_positions():
 def test_venue_balances_degrade_per_venue():
     """One unreachable venue must not blank the panel or fail the poll."""
     from dashboard.data_live import _venue_balances
-    b = _venue_balances(100.0, 25.0)
-    assert {v["venue"] for v in b["venues"]} == {"K", "PM", "FX"}
+    down = {"cash": None, "positions": [], "ageS": None, "error": "not answering"}
+    b = _venue_balances(100.0, 25.0, down)
+    assert {v["venue"] for v in b["venues"]} == {"K", "PM"}
     k = next(v for v in b["venues"] if v["venue"] == "K")
     assert (k["cash"], k["positions"], k["total"]) == (100.0, 25.0, 125.0)
     for v in b["venues"]:
         assert v["total"] is not None or v["error"], f"{v['venue']} silently blank"
     # the total may omit an unreachable venue — `complete` is what says so
     assert b["complete"] == all(v["total"] is not None for v in b["venues"])
+
+
+def test_cards_and_venues_add_up_to_the_headline():
+    d = _payload()
+    cards = d["cities"] + ([d["otherCities"]] if d["otherCities"] else [])
+    assert round(sum(c["realized"] for c in cards), 2) == d["cumulative"]["realizedCum"]
+    assert round(sum(v["realized"] for v in d["venues"]), 2) == d["cumulative"]["realizedCum"]
+    assert round(sum(v["today"] for v in d["venues"]), 2) == d["today"]["total"]
+    assert not d["series"] or d["series"][-1]["v"] == d["cumulative"]["realizedCum"]

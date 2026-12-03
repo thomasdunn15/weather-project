@@ -8,7 +8,7 @@
    has to be read across a desk or a thumb has to hit.
    ===================================================================== */
 
-.desk { display: flex; flex-direction: column; gap: 14px; max-width: 720px; margin: 0 auto; }
+.desk { display: flex; flex-direction: column; gap: 14px; max-width: 1280px; margin: 0 auto; width: 100%; }
 
 /* ---- health line: one row, coloured by the worst thing on it ---- */
 .desk-health {
@@ -39,21 +39,21 @@
 .desk-row { padding: 14px 0; border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
 .desk-row:last-child { border-bottom: 0; }
 .desk-row .top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.desk-row .strike { font: 700 26px/1 var(--mono); color: var(--text-hi); letter-spacing: -0.01em; }
+.desk-row .strike { font: 700 24px/1 var(--mono); color: var(--text-hi); letter-spacing: -0.01em; }
 .desk-row .side { font-size: 13px; padding: 6px 10px; }
-.desk-row .tag { font: 600 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-lo); }
-.desk-row .order { font: 600 18px/1.4 var(--mono); color: var(--text-hi); }
+.desk-row .tag { font: 600 11px/1 var(--mono); color: var(--text-lo); }
+.desk-row .order { font: 600 16px/1.5 var(--mono); color: var(--text-hi); }
 .desk-row .order b { color: var(--temperate); }
 .desk-row .order .pay { color: var(--text-hi); }
 .desk-row .fine { font: 500 13px/1.6 var(--mono); color: var(--text-lo); }
 .desk-row .fine b { color: var(--text-mid); font-weight: 600; }
 .desk-row .actions { display: flex; gap: 8px; margin-top: 4px; }
 .desk-row .actions .rh-btn { flex: 1 1 0; text-align: center; padding: 14px 12px; font-size: 12px; }
-.desk-row .took { flex: 1 1 0; text-align: center; padding: 14px 12px; font: 600 12px/1 var(--ui); letter-spacing: 0.08em; text-transform: uppercase; color: var(--up); background: var(--up-dim); border-radius: var(--r-sm); }
+.desk-row .took { flex: 1 1 0; text-align: center; padding: 14px 12px; font: 600 12px/1 var(--ui); color: var(--up); background: var(--up-dim); border-radius: var(--r-sm); }
 
 /* ---- money pair: label over a big number ---- */
 .desk-kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px 14px; padding: 12px 0 4px; }
-.desk-kv .k { font: 600 11px/1 var(--ui); letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-lo); }
+.desk-kv .k { font: 500 12px/1.2 var(--ui); color: var(--text-lo); }
 .desk-kv .v { margin-top: 6px; font: 700 24px/1 var(--mono); letter-spacing: -0.01em; }
 .desk-kv .v small { font-size: 13px; color: var(--text-lo); font-weight: 500; margin-left: 4px; }
 
@@ -66,3 +66,26 @@
 .desk-order .id { font-size: 12px; color: var(--text-faint); }
 
 .desk .rh-when { font-size: 13px; }
+
+/* two columns once both fit; the phone keeps one, in the order you act */
+.desk-cols { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+@media (min-width: 960px) { .desk-cols { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); } }
+.city-line { padding: 12px 0 0; font: 500 13px/1.4 var(--ui); color: var(--text-lo); }
+.city-line b { color: var(--text-hi); font-weight: 600; }
+.desk-order .fine { font: 500 13px/1.6 var(--ui); color: var(--text-lo); }
+.pm-line { display: block; }
+.pm-line b { color: var(--text-hi); }
+.pm-line .rh-side { font-size: 12px; padding: 3px 7px; }
+
+.desk-sum {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px 28px; align-items: center;
+  padding: 16px 18px; background: var(--bg-1); border: 1px solid var(--border-strong); border-radius: var(--r-lg);
+}
+.desk-sum h2 { margin: 0 0 8px; font: 600 14px/1.2 var(--ui); color: var(--text-mid); }
+.desk-sum .big { font: 600 32px/1 var(--mono); letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.sum-list { display: flex; flex-direction: column; gap: 6px; max-width: 260px; width: 100%; }
+.sv { display: flex; align-items: baseline; gap: 8px; font: 500 14px/1.3 var(--ui); }
+.sv .n { color: var(--text-lo); }
+.sv .val { margin-left: auto; font: 600 14px/1.3 var(--mono); font-variant-numeric: tabular-nums; order: 2; }
+.sv .s { font-size: 12px; color: var(--text-lo); }
+@media (max-width: 720px) { .desk-sum { grid-template-columns: minmax(0, 1fr); } .sum-list { max-width: none; } .desk-sum .sum-list + .sum-main { margin-top: 10px; } }

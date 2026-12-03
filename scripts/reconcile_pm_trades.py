@@ -20,6 +20,7 @@ ForecastEx, because Polymarket settles on the same source Kalshi does.
 from __future__ import annotations
 
 import argparse
+import time
 from collections import defaultdict
 
 from weather_markets.alerts import send_alert
@@ -29,47 +30,72 @@ from weather_markets.polymarket import PolymarketClient
 FEE_NOTE = "fees are PM's commissionNotionalCollected, already netted out"
 
 
-def collect_executions(client: PolymarketClient, max_pages: int = 20) -> dict:
-    """order_id -> {shares, notional_cents, fee_cents, execs}. Follows nextCursor
-    so a long history does not silently truncate to the first page."""
+PAGE_PAUSE_S = 1.0
+RETRY_WAITS_S = (15, 45, 90)     # on a 429; the limit clears in about a minute
+
+
+def fetch_activities(client: PolymarketClient, max_pages: int = 40,
+                     sleep=time.sleep) -> list[dict]:
+    """The whole activity history, fetched ONCE and shared by every collector.
+
+    Each collector used to page through the full history itself, three times
+    back to back. Once the history was long enough that tripped the venue's rate
+    limit, and every run from 2026-12-01 13:12 UTC died on a 429 before booking
+    anything. Raises if the history does not fit in max_pages: a truncated
+    history would make the kill switch read a wrong total.
+    """
+    out: list[dict] = []
+    cursor = None
+    for _ in range(max_pages):
+        for wait in (*RETRY_WAITS_S, None):
+            try:
+                resp = client._request("GET", "/v1/portfolio/activities",
+                                       params={"cursor": cursor} if cursor else None)
+                break
+            except RuntimeError as e:
+                if wait is None or not str(e).startswith("429"):
+                    raise
+                sleep(wait)
+        out += resp.get("activities", [])
+        cursor = resp.get("nextCursor")
+        if resp.get("eof") or not cursor:
+            return out
+        sleep(PAGE_PAUSE_S)
+    raise RuntimeError(f"activity history longer than {max_pages} pages")
+
+
+def collect_executions(activities: list[dict]) -> dict:
+    """order_id -> {shares, notional_cents, fee_cents, execs}."""
     out: dict[str, dict] = defaultdict(
         lambda: {"shares": 0.0, "notional_c": 0.0, "fee_c": 0.0, "execs": 0})
-    cursor, pages = None, 0
-    while pages < max_pages:
-        params = {"cursor": cursor} if cursor else None
-        resp = client._request("GET", "/v1/portfolio/activities", params=params)
-        for a in resp.get("activities", []):
-            if a.get("type") != "ACTIVITY_TYPE_TRADE":
-                continue
-            ex = (a.get("trade") or {}).get("aggressorExecution") or {}
-            oid = ((ex.get("order") or {}).get("id"))
-            if not oid:
-                continue
-            shares = float(ex.get("lastShares") or 0)
-            if shares <= 0:
-                continue
-            # lastPx is quoted from the YES leg no matter which side we bought —
-            # the same convention as Kalshi's V2 orders. For a BUY_SHORT the
-            # price actually paid is (1 - lastPx). Verified against the positions
-            # endpoint: the YES-leg reading gives 52.1c, the corrected one gives
-            # 47.9c, and baseCost/shares is 0.4794.
-            px = float((ex.get("lastPx") or {}).get("value") or 0) * 100.0
-            if (ex.get("order") or {}).get("intent", "").endswith("SHORT"):
-                px = 100.0 - px
-            fee = float((ex.get("commissionNotionalCollected") or {}).get("value") or 0) * 100.0
-            r = out[oid]
-            r["shares"] += shares
-            r["notional_c"] += shares * px
-            r["fee_c"] += fee
-            r["execs"] += 1
-        cursor = resp.get("nextCursor")
-        pages += 1
-        if resp.get("eof") or not cursor:
-            break
+    for a in activities:
+        if a.get("type") != "ACTIVITY_TYPE_TRADE":
+            continue
+        ex = (a.get("trade") or {}).get("aggressorExecution") or {}
+        oid = ((ex.get("order") or {}).get("id"))
+        if not oid:
+            continue
+        shares = float(ex.get("lastShares") or 0)
+        if shares <= 0:
+            continue
+        # lastPx is quoted from the YES leg no matter which side we bought —
+        # the same convention as Kalshi's V2 orders. For a BUY_SHORT the
+        # price actually paid is (1 - lastPx). Verified against the positions
+        # endpoint: the YES-leg reading gives 52.1c, the corrected one gives
+        # 47.9c, and baseCost/shares is 0.4794.
+        px = float((ex.get("lastPx") or {}).get("value") or 0) * 100.0
+        if (ex.get("order") or {}).get("intent", "").endswith("SHORT"):
+            px = 100.0 - px
+        fee = float((ex.get("commissionNotionalCollected") or {}).get("value") or 0) * 100.0
+        r = out[oid]
+        r["shares"] += shares
+        r["notional_c"] += shares * px
+        r["fee_c"] += fee
+        r["execs"] += 1
     return out
 
 
-def collect_resolutions(client: PolymarketClient, max_pages: int = 25) -> dict:
+def collect_resolutions(activities: list[dict]) -> dict:
     """market_slug -> {net, cost_c, realized_c, fee_c} from the VENUE's own
     POSITION_RESOLUTION records.
 
@@ -90,38 +116,30 @@ def collect_resolutions(client: PolymarketClient, max_pages: int = 25) -> dict:
     attribution, fee modelling and settlement-source questions in one move.
     """
     out: dict[str, dict] = {}
-    cursor, pages = None, 0
-    while pages < max_pages:
-        params = {"cursor": cursor} if cursor else None
-        resp = client._request("GET", "/v1/portfolio/activities", params=params)
-        for a in resp.get("activities", []):
-            if a.get("type") != "ACTIVITY_TYPE_POSITION_RESOLUTION":
-                continue
-            pr = a["positionResolution"]
-            before, after = pr["beforePosition"], pr["afterPosition"]
-            fee_c = float((before.get("fees") or {}).get("value") or 0) * 100.0
+    for a in activities:
+        if a.get("type") != "ACTIVITY_TYPE_POSITION_RESOLUTION":
+            continue
+        pr = a["positionResolution"]
+        before, after = pr["beforePosition"], pr["afterPosition"]
+        fee_c = float((before.get("fees") or {}).get("value") or 0) * 100.0
 
-            # 2026-09-16, fourth correction: the after-position fields are NOT
-            # a P&L. A losing LONG leaves after.realized at 0 and after.cost at
-            # its pre-fee basis, which the previous reading booked as a GAIN
-            # (09-01 and 09-12 Miami longs, +$115 booked on -$123 lost; ledger
-            # +$420.44 against venue cash +$166.34). What the venue does state
-            # consistently is on the BEFORE record: cashValue is the payout at
-            # resolution (0 on a loss, |net| on a win) and cost is the full
-            # basis including fees. payout - cost reproduces all 15 settled
-            # markets and ties to the account balance to the cent.
-            payout_c = float((before.get("cashValue") or {}).get("value") or 0) * 100.0
-            cost_c = float(before["cost"]["value"]) * 100.0
-            out[pr["marketSlug"]] = {
-                "net": float(before.get("netPositionDecimal") or 0),
-                "cost_c": cost_c,
-                "realized_c": payout_c - cost_c,
-                "fee_c": fee_c,
-            }
-        cursor = resp.get("nextCursor")
-        pages += 1
-        if resp.get("eof") or not cursor:
-            break
+        # 2026-09-16, fourth correction: the after-position fields are NOT
+        # a P&L. A losing LONG leaves after.realized at 0 and after.cost at
+        # its pre-fee basis, which the previous reading booked as a GAIN
+        # (09-01 and 09-12 Miami longs, +$115 booked on -$123 lost; ledger
+        # +$420.44 against venue cash +$166.34). What the venue does state
+        # consistently is on the BEFORE record: cashValue is the payout at
+        # resolution (0 on a loss, |net| on a win) and cost is the full
+        # basis including fees. payout - cost reproduces all 15 settled
+        # markets and ties to the account balance to the cent.
+        payout_c = float((before.get("cashValue") or {}).get("value") or 0) * 100.0
+        cost_c = float(before["cost"]["value"]) * 100.0
+        out[pr["marketSlug"]] = {
+            "net": float(before.get("netPositionDecimal") or 0),
+            "cost_c": cost_c,
+            "realized_c": payout_c - cost_c,
+            "fee_c": fee_c,
+        }
     return out
 
 
@@ -132,28 +150,21 @@ PROMO_CREDIT_CENTS = 0           # 2026-09-16: the credit is a $20 REFERRAL_BONU
 DRIFT_ALERT_CENTS = 200          # $2 — above fee-rounding, below a real miss
 
 
-def venue_deposits_cents(client, max_pages: int = 25) -> float:
+def venue_deposits_cents(activities: list[dict]) -> float:
     """Total COMPLETED account deposits, in cents, from the venue's own feed.
 
     Pending and failed transfers share the ACCOUNT_DEPOSIT type — 13 records on
     2026-08-28 of which only 3 had completed — so the status filter is what
     makes this a funding figure rather than an intent figure.
     """
-    total, cursor, pages = 0.0, None, 0
-    while pages < max_pages:
-        resp = client._request("GET", "/v1/portfolio/activities",
-                               params={"cursor": cursor} if cursor else None)
-        for a in resp.get("activities", []):
-            if a.get("type") not in ("ACTIVITY_TYPE_ACCOUNT_DEPOSIT",
-                                     "ACTIVITY_TYPE_REFERRAL_BONUS"):
-                continue
-            ch = a["accountBalanceChange"]
-            if ch.get("status") == "ACCOUNT_BALANCE_CHANGE_STATUS_COMPLETED":
-                total += float(ch["amount"]["value"]) * 100.0
-        cursor = resp.get("nextCursor")
-        pages += 1
-        if resp.get("eof") or not cursor:
-            break
+    total = 0.0
+    for a in activities:
+        if a.get("type") not in ("ACTIVITY_TYPE_ACCOUNT_DEPOSIT",
+                                 "ACTIVITY_TYPE_REFERRAL_BONUS"):
+            continue
+        ch = a["accountBalanceChange"]
+        if ch.get("status") == "ACCOUNT_BALANCE_CHANGE_STATUS_COMPLETED":
+            total += float(ch["amount"]["value"]) * 100.0
     return total
 
 
@@ -165,14 +176,15 @@ def main() -> int:
 
     client = PolymarketClient()
     try:
-        execs = collect_executions(client)
-        resolutions = collect_resolutions(client)
+        activities = fetch_activities(client)
+        execs = collect_executions(activities)
+        resolutions = collect_resolutions(activities)
         # Gather the cash figures here too — the client is closed below, and
         # the cross-check that uses them runs after the DB work.
         try:
             cash_c = sum(float(b["currentBalance"]) for b in
                          client.get_balance()["balances"]) * 100.0
-            deposits_c = venue_deposits_cents(client)
+            deposits_c = venue_deposits_cents(activities)
         except Exception as e:
             print(f"(cash cross-check unavailable: {type(e).__name__}: {e})")
             cash_c = deposits_c = None

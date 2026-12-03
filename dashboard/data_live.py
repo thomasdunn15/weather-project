@@ -22,7 +22,6 @@ Field shape (must match what live-tab.jsx reads):
 """
 from __future__ import annotations
 
-import json
 import re
 from datetime import datetime, date, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -43,7 +42,6 @@ def _et(dt: datetime | None = None) -> datetime:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(ET)
 from pathlib import Path
-from typing import Any
 
 
 from weather_markets.db import get_connection
@@ -57,7 +55,7 @@ if _SCRIPTS not in _sys.path:
 
 # Kalshi series prefix → display city, for the "Other Cities" rollup sublabel.
 SERIES_CITY = {
-    "KXHIGHLAX": "LA", "KXHIGHTSEA": "Seattle", "KXHIGHNY": "New York",
+    "KXHIGHCHI": "Chicago", "KXHIGHLAX": "LA", "KXHIGHTSEA": "Seattle", "KXHIGHNY": "New York",
     "KXHIGHAUS": "Austin", "KXHIGHDEN": "Denver", "KXHIGHTDAL": "Dallas",
     "KXHIGHTLV": "Las Vegas", "KXHIGHTNOLA": "New Orleans", "KXHIGHTPHX": "Phoenix",
 }
@@ -65,95 +63,60 @@ SERIES_CITY = {
 # Cities deployed with capital — the dashboard's returnPct + reconciliation base.
 STARTING_CAPITAL = 3050.0
 
-# Verified non-trade credits Kalshi posted to the account outside of trading
-# (2026-06-21 audit): a $14.99 friend-referral incentive. Deposits ($3,050) +
-# realized trading P&L + this credit reconcile to account equity to the cent.
-KALSHI_NON_TRADE_CREDITS = 14.99
+import time
 
-# Total deposits + non-trade credits = the cumulative-P&L base for the Kalshi
-# reconciliation: account_value − DEPOSITS == cumulative P&L (the headline that
-# must match Kalshi reality).
-DEPOSITS = STARTING_CAPITAL + KALSHI_NON_TRADE_CREDITS  # $3,064.99
-
-# Cities the live cron trades (they get their own per-city card). Everything
-# else the account has traded — manual / reconciled markets — rolls into the
-# "Other Cities" card. Keyed by the reconciliation's display-city name.
+from dashboard.ttl_cache import fresh, ttl_cache
 
 
+_KALSHI_GOOD: dict = {}     # last answer that worked
+_KALSHI_PACE = {"lists_at": 0.0, "wait_until": 0.0}
 
-from dashboard.ttl_cache import ttl_cache
 
+@fresh(6)
+def _kalshi_account() -> dict:
+    """Cash, resting orders, positions and fills from Kalshi, in one place.
 
-@ttl_cache(60)
-def _kalshi_reconciliation(deposits: float = DEPOSITS) -> dict | None:
-    """Authoritative per-city P&L rebuilt from Kalshi's own ledger (settlements +
-    open positions), with the unattributable intraday round-trip P&L as an
-    explicit residual. See scripts/analysis/kalshi_reconcile_by_city.py.
-
-    Cached 60s: the call paginates settlements and marks every open position, so
-    it must NOT run on every 2s dashboard poll (API + memory pressure — the box
-    has no swap). Returns None on ANY failure so callers degrade gracefully to
-    the live_trades-derived view rather than crashing the dashboard.
+    Cash and positions every 6s; orders and fills every 15s, or at once when
+    Kalshi pushes a fill. The bot shares this rate limit, so after a refusal this
+    waits 20s. When Kalshi does not answer, the last
+    good answer is returned with its age and error, so a hiccup never shows as a
+    $0 balance or an empty order list.
     """
+    from weather_markets.kalshi_api import KalshiClient
+    now = time.time()
+    if _KALSHI_GOOD and now < _KALSHI_PACE["wait_until"]:
+        return {**_KALSHI_GOOD, "ageS": int(now - _KALSHI_GOOD["at"]), "error": "waiting"}
+    lists = not _KALSHI_GOOD or now - _KALSHI_PACE["lists_at"] > 15
     try:
-        from weather_markets.kalshi_api import KalshiClient
-        from analysis.kalshi_reconcile_by_city import reconcile_by_city
-        from dashboard.data_accounting import fetch_transfers, REFERRAL_CREDIT
         client = KalshiClient()
         try:
-            # Correct the basis with LIVE transfers: money-in = live deposits +
-            # the audited referral credit; then SUBTRACT live withdrawals. The old
-            # code passed a hardcoded deposits constant with NO withdrawal term, so
-            # after cash was pulled out it understated cumulative P&L by exactly the
-            # withdrawn amount. Falls back to the `deposits` constant if the
-            # transfer fetch returns no rows.
-            tr = fetch_transfers(client)
-            dep_in = (tr["deposits_total"] + REFERRAL_CREDIT) if tr["deposits"] else deposits
-            return reconcile_by_city(client, deposits=dep_in, withdrawals=tr["withdrawals_total"])
+            bal = client.get_balance()
+            got = {
+                "cash": float(bal.get("balance_dollars", bal.get("balance", 0) / 100)),
+                "portfolio": float(bal.get("portfolio_value") or 0) / 100.0,
+                "orders": client.get_orders(status="resting", limit=200).get("orders", []) if lists else _KALSHI_GOOD["orders"],
+                "positions": client.get_positions().get("market_positions", []),
+                "fills": client.get_fills(limit=200).get("fills", []) if lists else _KALSHI_GOOD["fills"],
+            }
         finally:
             client.close()
-    except Exception:
-        return None
+        if lists:
+            _KALSHI_PACE["lists_at"] = now
+        _KALSHI_GOOD.clear()
+        _KALSHI_GOOD.update(got, at=time.time())
+        return {**got, "ageS": 0, "error": None}
+    except Exception as e:
+        _KALSHI_PACE["wait_until"] = now + 20
+        print(f"kalshi account: {type(e).__name__}: {str(e)[:120]}")
+        if not _KALSHI_GOOD:
+            return {"cash": None, "portfolio": None, "orders": [], "positions": [],
+                    "fills": [], "ageS": None, "error": type(e).__name__}
+        return {**_KALSHI_GOOD, "ageS": int(time.time() - _KALSHI_GOOD["at"]),
+                "error": type(e).__name__}
 
 
-@ttl_cache(300)
-def _daily_realized_series() -> list[dict]:
-    """Full-history ROLLING cumulative realized P&L by settlement date, from
-    Kalshi settlements (the authoritative ledger — same source as the hero's
-    realized total; revenue − cost − fee per settled market, mirroring
-    kalshi_reconcile_by_city). Replaces the old 7-day series that (a) reset to 0
-    at the window start and (b) summed live_trades, whose fills are capped/
-    mis-signed (~half the true realized). Each point: {t: 'YYYY-MM-DD', v:
-    cumulative_dollars}. Cached 300s (paginates the full settlement history, so
-    it must not run on every 2s poll). Returns [] on any failure — the chart
-    then shows an empty state rather than a wrong number.
-    """
-    try:
-        from weather_markets.kalshi_api import KalshiClient
-        from analysis.kalshi_reconcile_by_city import _paginate
-        client = KalshiClient()
-        try:
-            settlements = _paginate(client, "/portfolio/settlements", "settlements")
-        finally:
-            client.close()
-        daily: dict[str, float] = {}
-        for s in settlements:
-            st = (s.get("settled_time") or "")[:10]
-            if not st:
-                continue
-            rev = float(s.get("revenue") or 0) / 100.0
-            cost = float(s.get("yes_total_cost_dollars") or 0) + float(s.get("no_total_cost_dollars") or 0)
-            fee = float(s.get("fee_cost") or 0)
-            daily[st] = daily.get(st, 0.0) + (rev - cost - fee)
-        if not daily:
-            return []
-        series, cum = [], 0.0
-        for d in sorted(daily):
-            cum += daily[d]
-            series.append({"t": d, "v": round(cum, 2)})
-        return series
-    except Exception:
-        return []
+def _is_weather(ticker: str | None) -> bool:
+    return (ticker or "").startswith("KXHIGH")
 
 
 # ----------------------------------------------------------------------
@@ -179,40 +142,30 @@ def get_live_data(cfg: dict) -> dict:
         live = {"connected": False, "marks": {}, "age_ms": None}
     live_marks = live.get("marks", {})
 
-    # Kalshi balance + open orders (best-effort: skip on auth error)
-    balance = 0.0
-    kalshi_portfolio_value = None   # Kalshi's authoritative mark of ALL open positions
+    from weather_markets.kalshi_api import parse_count
+    acct = _kalshi_account()
     open_orders_count = 0
     open_orders_contracts = 0
-    open_orders_collateral = 0.0   # cash locked in resting orders (qty × limit)
     open_orders_rows = []
-    try:
-        from weather_markets.kalshi_api import KalshiClient, parse_position, parse_count
-        client = KalshiClient()
-        bal_resp = client.get_balance()
-        balance = float(bal_resp.get("balance_dollars", bal_resp.get("balance", 0) / 100))
-        if "portfolio_value" in bal_resp:
-            # cents → dollars; covers bot + manual positions across all markets
-            kalshi_portfolio_value = float(bal_resp.get("portfolio_value") or 0) / 100.0
-        orders_resp = client.get_orders(status="resting", limit=50)
-        for o in orders_resp.get("orders", []):
-            rem = parse_count(o, "remaining_count_fp")
-            limit_cents = int(round(float(o.get("yes_price_dollars") or o.get("no_price_dollars") or 0) * 100))
-            open_orders_count += 1
-            open_orders_contracts += rem
-            open_orders_collateral += rem * limit_cents / 100.0
-            open_orders_rows.append({
-                "venue": "K",
-                "ticker": _short_ticker(o.get("ticker", "")),
-                "side": o.get("side", "").upper(),
-                "qty": rem,
-                "limit": limit_cents,
-                "age": _fmt_age(o.get("created_time")),
-            })
-    except Exception:
-        pass
+    for o in acct["orders"]:
+        rem = parse_count(o, "remaining_count_fp")
+        side = (o.get("side") or "").lower()
+        px = o.get("yes_price_dollars") if side == "yes" else o.get("no_price_dollars")
+        open_orders_count += 1
+        open_orders_contracts += rem
+        open_orders_rows.append({
+            "venue": "K",
+            "ticker": _short_ticker(o.get("ticker", "")),
+            "_orderId": o.get("order_id"),
+            "side": side.upper(),
+            "qty": rem,
+            "limit": int(round(float(px or 0) * 100)),
+            "age": _fmt_age(o.get("created_time")),
+        })
 
-    today = date.today()
+    # The trading day is the local one. UTC rolls over at 7pm Eastern, which
+    # dropped the evening's open trades off the page.
+    today = _et().date()
     with get_connection() as conn, conn.cursor() as cur:
         # Cumulative + today P&L (realized only — from live_trades)
         cur.execute("""
@@ -228,7 +181,6 @@ def get_live_data(cfg: dict) -> dict:
         cum_realized_c, today_realized_c, today_trades, n_settled, n_won = row
         cum_realized = cum_realized_c / 100.0
         today_realized = today_realized_c / 100.0
-        win_rate = (n_won / n_settled) if n_settled else 0.0
 
         # (Cumulative-P&L chart series is built separately from Kalshi
         # settlements — see _daily_realized_series(). The old 7-day live_trades
@@ -236,33 +188,59 @@ def get_live_data(cfg: dict) -> dict:
         # ledger, so it under-reported by ~half and reset to 0 each week.)
 
         # Per-city realized + today
-        per_city_realized = {}
-        per_city_today = {}
         cur.execute("""
             SELECT lt.model_source,
-                   COALESCE(SUM(realized_pnl_cents) FILTER (WHERE settlement IS NOT NULL), 0)::float / 100,
-                   COALESCE(SUM(realized_pnl_cents) FILTER (WHERE target_date = %s AND settlement IS NOT NULL), 0)::float / 100,
                    COUNT(*) FILTER (WHERE target_date = %s) AS today_orders
             FROM live_trades lt
             GROUP BY model_source
-        """, (today, today))
-        source_stats = {ms: (cum, td, tdo) for ms, cum, td, tdo in cur.fetchall()}
-
-        # "Other Cities" bucket: every Kalshi series EXCEPT the live cities
-        # (Chicago/Miami/Dallas) rolled into one card. Aggregates by ticker
-        # series prefix (robust vs the model_source matching used for the live
-        # cities) so manually-traded / reconciled markets (LA, Seattle, New
-        # York, …) surface on the dashboard. Dallas (KXHIGHTDAL) is excluded
-        # here so its own per-city card isn't double-counted in the rollup.
-        cur.execute("""
-            SELECT COALESCE(SUM(realized_pnl_cents) FILTER (WHERE settlement IS NOT NULL), 0)::float / 100,
-                   COALESCE(SUM(realized_pnl_cents) FILTER (WHERE target_date = %s AND settlement IS NOT NULL), 0)::float / 100,
-                   COUNT(*) FILTER (WHERE settlement IS NOT NULL),
-                   ARRAY_AGG(DISTINCT split_part(ticker, '-', 1)) FILTER (WHERE settlement IS NOT NULL)
-            FROM live_trades
-            WHERE split_part(ticker, '-', 1) NOT IN ('KXHIGHCHI', 'KXHIGHMIA', 'KXHIGHTDAL')
         """, (today,))
-        oc_realized, oc_today_realized, oc_n_settled, oc_series = cur.fetchone()
+        orders_by_source = dict(cur.fetchall())
+
+        # Orders the bot did not place are the operator's own; say so.
+        cur.execute("SELECT kalshi_order_id FROM live_trades "
+                    "WHERE target_date >= %s AND kalshi_order_id IS NOT NULL", (today,))
+        bot_ids = {r[0] for r in cur.fetchall()}
+        for r in open_orders_rows:
+            r["manual"] = r.pop("_orderId") not in bot_ids
+
+        cur.execute("""
+            SELECT split_part(ticker, '-', 1),
+                   COALESCE(SUM(realized_pnl_cents) FILTER (WHERE settlement IS NOT NULL), 0)::float / 100,
+                   COALESCE(SUM(realized_pnl_cents) FILTER (WHERE target_date = %s AND settlement IS NOT NULL), 0)::float / 100,
+                   COUNT(*) FILTER (WHERE settlement IS NOT NULL)
+            FROM live_trades GROUP BY 1""", (today,))
+        by_series = {sr: (r, t, n) for sr, r, t, n in cur.fetchall()}
+
+        # Running total of settled weather results, Kalshi and Polymarket
+        # together: the same two tables every other figure on the page is from.
+        cur.execute("""
+            SELECT target_date, SUM(c)::float / 100 FROM (
+                SELECT target_date, realized_pnl_cents c FROM live_trades WHERE settlement IS NOT NULL
+                UNION ALL
+                SELECT target_date, realized_pnl_cents FROM pm_live_trades
+                WHERE settlement IN ('win', 'loss')) x
+            WHERE c IS NOT NULL GROUP BY 1 ORDER BY 1""")
+        series, run = [], 0.0
+        for d_, v in cur.fetchall():
+            run += v
+            series.append({"t": d_.isoformat(), "v": round(run, 2)})
+
+        # The operator's own fills today: at the venue, not in our trade table.
+        manual_fills: dict = {}
+        for f in acct["fills"]:
+            if f.get("order_id") in bot_ids or not _is_weather(f.get("ticker")):
+                continue
+            at = datetime.fromisoformat(f["created_time"].replace("Z", "+00:00"))
+            if _et(at).date() != _et().date():
+                continue
+            k = (f["order_id"], f["ticker"], f.get("side", ""))
+            sd = f.get("side") or "yes"
+            g = manual_fills.setdefault(k, {"n": 0.0, "c": 0.0, "at": at, "limit": 0})
+            n, px_c = float(f.get("count_fp") or 0), float(f.get(f"{sd}_price_dollars") or 0) * 100
+            g["n"] += n
+            g["c"] += n * px_c
+            g["limit"] = max(g["limit"], px_c)
+            g["at"] = max(g["at"], at)
 
         # Today's filled orders
         cur.execute("""
@@ -283,6 +261,14 @@ def get_live_data(cfg: dict) -> dict:
                 "fillPx": fill,
                 "status": status,
             })
+
+        for (oid, ticker, side), g in manual_fills.items():
+            row = {"venue": "K", "manual": True, "time": _et(g["at"]).strftime("%H:%M:%S"),
+                   "ticker": _short_ticker(ticker), "side": side.upper(),
+                   "qty": round(g["n"]), "limit": round(g["limit"]),
+                   "fillPx": round(g["c"] / g["n"]) if g["n"] else None, "status": "filled"}
+            if g["n"]:
+                today_orders_rows.append(row)
 
         # Recent 7-day fills — include partial_resting so today's open partials show
         cur.execute("""
@@ -305,8 +291,11 @@ def get_live_data(cfg: dict) -> dict:
                 "pnl": (pnl / 100.0) if pnl is not None else None,
             })
 
-        # Per-venue P&L for the Polymarket / ForecastEx city cards. Both tables
-        # are probe-sized, so a plain aggregate each is enough.
+        for r in today_orders_rows:
+            if r.get("manual"):
+                fills_rows.append({**r, "date": today.strftime("%m-%d"), "px": r["fillPx"], "pnl": None})
+
+        # Polymarket totals for its card.
         venue_pnl = {}
         cur.execute("""
             SELECT COALESCE(SUM(realized_pnl_cents), 0) / 100.0,
@@ -316,22 +305,12 @@ def get_live_data(cfg: dict) -> dict:
                             FILTER (WHERE target_date = %s), 0) / 100.0
             FROM pm_live_trades""", (today, today, today))
         venue_pnl["PM"] = cur.fetchone()
-        cur.execute("""
-            SELECT station_id,
-                   COALESCE(SUM(realized_pnl_cents), 0) / 100.0,
-                   COALESCE(SUM(realized_pnl_cents) FILTER (WHERE target_date = %s), 0) / 100.0,
-                   COUNT(*) FILTER (WHERE target_date = %s),
-                   COALESCE(SUM(count * limit_price_cents)
-                            FILTER (WHERE target_date = %s), 0) / 100.0
-            FROM fx_live_trades GROUP BY station_id""", (today, today, today))
-        for _st, *_vals in cur.fetchall():
-            venue_pnl[("FX", _st)] = _vals
+        cur.execute("""SELECT COUNT(*) FILTER (WHERE settlement IN ('win','loss')),
+                              COUNT(*) FILTER (WHERE settlement = 'win')
+                       FROM pm_live_trades""")
+        pm_settled, pm_won = cur.fetchone()
 
-        venue_unreal = _venue_open_positions(cur, today)
-
-        # Polymarket + ForecastEx: same three panels, one pass over their tables.
-        # Their resting size is deliberately NOT added to open_orders_contracts /
-        # _collateral — those feed the Kalshi cash reconciliation.
+        # Polymarket: same three panels, one pass over its table.
         venue_rows = _venue_trades(cur, today - timedelta(days=7))
         today_orders_rows += [r for r in venue_rows if r["targetDate"] == today]
         today_orders_rows.sort(key=lambda r: r["time"], reverse=True)
@@ -339,97 +318,23 @@ def get_live_data(cfg: dict) -> dict:
             if r["fillQty"] > 0:
                 fills_rows.append({**r, "qty": r["fillQty"], "px": r["fillPx"]})
         fills_rows.sort(key=lambda r: r["date"], reverse=True)
-        open_orders_rows += [{"venue": r["venue"], "ticker": r["ticker"], "side": r["side"],
-                              "qty": r["qty"] - r["fillQty"], "limit": r["limit"],
-                              "age": _fmt_age(r["placedAt"].isoformat())}
-                             for r in venue_rows
-                             if r["working"] and r["targetDate"] >= today]
-
-    # Rolling cumulative realized P&L since first live trade (Kalshi settlements).
-    series = _daily_realized_series()
 
     # Open positions (filled + partial_resting trades for today, marked to
     # market). Used by both the per-city cards AND the bottom Positions panel.
     # Must be computed BEFORE cities_payload since cities use the per-city
     # rollup for the unrealized column.
-    positions_rows = _open_positions(today, live_marks=live_marks)
+    kalshi_positions = _open_positions(today, live_marks, acct)
+    with get_connection() as conn, conn.cursor() as cur:
+        pm_acct = _pm_acct()
+        pm_positions = (_pm_live_positions(cur, pm_acct) if pm_acct["ageS"] is not None else
+                        _pm_open_positions(cur, today, [r for r in venue_rows
+                                                        if r["targetDate"] >= today - timedelta(days=1)]))
+    positions_rows = kalshi_positions + pm_positions
 
     # Per-city: aggregate position-level unrealized into per-city totals.
     per_city_unreal = {}
-    for p in positions_rows:
+    for p in kalshi_positions:
         per_city_unreal[p["city"]] = per_city_unreal.get(p["city"], 0) + p["unreal"]
-
-    # AUTHORITATIVE per-city + total P&L, reconciled from Kalshi's own ledger
-    # (settlements + open positions), cached 60s. This is the source of truth for
-    # the per-city cards, the "Other Cities" rollup, the cumulative hero, and the
-    # aggregate — it captures manual trades (absent from live_trades) and uses
-    # Kalshi's settlement result, not our observations. `recon` is None if the
-    # Kalshi call failed, in which case every consumer below falls back to the
-    # live_trades-derived numbers. See _kalshi_reconciliation().
-    recon = _kalshi_reconciliation()
-    recon_acct = recon.get("_account") if isinstance(recon, dict) else None
-
-    # "Other Cities" card: every city the account has traded that ISN'T a live
-    # cron city (Chicago/Miami/Dallas) — manual / reconciled markets (LA, NYC,
-    # Seattle, …). When the Kalshi reconciliation is available we ALSO fold the
-    # intraday round-trip residual here (net P&L of positions opened+closed
-    # before settlement that Kalshi's capped fills can't attribute per-city) so
-    # the visible cards sum to the cumulative; the sub-label discloses it.
-    # Cities with their own Kalshi card. Retired cities (is_active=False) are no
-    # longer carded, so their realized history rolls into "Other Cities" with the
-    # rest of the manual/reconciled markets instead of disappearing.
-    card_city_names = {c.get("city_name", k) for k, c in city_config.items()
-                       if c.get("is_active", True)}
-
-    other_cities = None
-    if recon is not None:
-        oc_real = oc_unreal = oc_today = 0.0
-        oc_n = 0
-        oc_names = []
-        for cc, d in recon.items():
-            if cc.startswith("_") or cc in card_city_names:
-                continue
-            oc_real += d["realized"]; oc_unreal += d["unrealized"]
-            oc_today += d.get("today", 0.0); oc_n += d["n_settled"]
-            oc_names.append(cc)
-        residual = recon.get("_residual", {}).get("total", 0.0)
-        oc_real += residual
-        oc_today += recon.get("_residual", {}).get("today", 0.0)
-        sub = ", ".join(sorted(oc_names))
-        if abs(residual) >= 0.005:
-            sub += f"  ·  incl. ${residual:+,.0f} intraday round-trips (not city-attributable)"
-        if oc_n or abs(oc_unreal) >= 0.005 or abs(oc_real) >= 0.005:
-            other_cities = {
-                "name": "Other Cities",
-                "code": f"{len(oc_names)} cities",
-                "model": "manual · reconciled",
-                "sub": sub,
-                "realized": round(oc_real, 2),
-                "unrealized": round(oc_unreal, 2),
-                "today": round(oc_today, 2),
-                "n": int(oc_n),
-            }
-    else:
-        # Fallback: live_trades-derived "Other Cities" (manual rows only).
-        # Derive the live universe from CITY_CONFIG rather than hardcoding it —
-        # the old ("KORD","KMIA","KDFW") tuple went stale as cities were added
-        # (KPHX 2026-07-10, KMSY 2026-08-17) and silently mis-bucketed their
-        # positions into "Other Cities".
-        oc_unreal = round(sum(p["unreal"] for p in positions_rows
-                              if p["city"] not in city_config), 2)
-        if (oc_n_settled or 0) > 0 or oc_unreal:
-            labels = ", ".join(SERIES_CITY.get(s, (s or "").replace("KXHIGH", ""))
-                               for s in sorted(oc_series or []))
-            other_cities = {
-                "name": "Other Cities",
-                "code": f"{len(oc_series or [])} series",
-                "model": "manual · reconciled",
-                "sub": labels,
-                "realized": round(oc_realized, 2),
-                "unrealized": oc_unreal,
-                "today": round(oc_today_realized + oc_unreal, 2),
-                "n": int(oc_n_settled or 0),
-            }
 
     cities_payload = []
     halt_dir = Path(__file__).parent.parent / "halt"
@@ -437,38 +342,20 @@ def get_live_data(cfg: dict) -> dict:
         if not ccfg.get("is_active", True):
             continue        # retired on Kalshi — no card; P&L lives in Other Cities
         ms_tag = ccfg.get("live_model_source_tag", "")
-        city_realized = 0.0
-        city_today = 0.0
         city_today_orders = 0
         # Sum across all sources containing this city (handles model migrations)
         city_name = ccfg.get("city_name", city_code)
-        for src, (cum_, td_, tdo) in source_stats.items():
+        for src, tdo in orders_by_source.items():
             if city_name in src:
-                city_realized += cum_
-                city_today += td_
                 city_today_orders += int(tdo)
         city_unrealized = round(per_city_unreal.get(city_code, 0.0), 2)
 
-        # Displayed P&L = Kalshi reconciliation (authoritative: includes manual
-        # trades + Kalshi settlement result). Falls back to the live_trades view
-        # when the Kalshi call failed. The risk dials below INTENTIONALLY stay on
-        # the live_trades figures (city_realized/city_today) — those mirror the
-        # cron's own kill accounting, so the dashboard never shows a false kill
-        # breach from settled-only Kalshi realized.
+        from weather_markets.stations import get as get_station
+        city_realized, city_today, _n = by_series.pop(get_station(city_code).kalshi_series, (0.0, 0.0, 0))
+        city_today_orders += sum(1 for r in today_orders_rows if r.get("manual") and r["ticker"].startswith("…" + city_code[1:]))
         disp_realized = round(city_realized, 2)
         disp_unrealized = city_unrealized
         disp_today = round(city_today + city_unrealized, 2)
-        if recon is not None:
-            rc = recon.get(city_name)
-            if rc is not None:
-                disp_realized = round(rc["realized"], 2)
-                # live WS marks, not recon's 60s-cached copy — see the account
-                # rollup below for why.
-                disp_unrealized = city_unrealized
-                disp_today = round(rc.get("today_realized", 0.0) + city_unrealized, 2)
-            else:
-                disp_realized = disp_today = 0.0
-                disp_unrealized = city_unrealized
 
         # Halt status — three layers: explicit is_active=False in config,
         # halt file present, or aggregate halt
@@ -511,7 +398,23 @@ def get_live_data(cfg: dict) -> dict:
             "stake": stake_str,
         })
 
-    cities_payload += _venue_city_cards(venue_pnl, venue_unreal)
+    # What is left in by_series has no card of its own: cities no longer traded.
+    # Built as a remainder so the cards always add up to the headline.
+    other_cities = None
+    if by_series:
+        oc_unreal = round(sum(p["unreal"] for p in kalshi_positions if p["city"] not in
+                              {c["code"] for c in cities_payload}), 2)
+        oc_today = sum(v[1] for v in by_series.values())
+        other_cities = {
+            "name": "Past cities", "code": "Kalshi", "model": "no longer traded",
+            "sub": ", ".join(sorted(SERIES_CITY.get(x, x.replace("KXHIGH", "")) for x in by_series)),
+            "realized": round(sum(v[0] for v in by_series.values()), 2),
+            "unrealized": oc_unreal, "today": round(oc_today + oc_unreal, 2),
+            "n": int(sum(v[2] for v in by_series.values())),
+        }
+
+    pm_unreal = round(sum(p["unreal"] for p in pm_positions), 2)
+    cities_payload += _venue_city_cards(venue_pnl, {"PM": pm_unreal})
 
     # Aggregate
     agg = {
@@ -530,100 +433,63 @@ def get_live_data(cfg: dict) -> dict:
     signals_rows = _today_signals(city_config, today)
 
     # Next cron
-    next_cron = _next_cron_info()
-
-    # Cron health
-    crons = [
-        {"name": "live_trade", "status": "ok", "last": "—", "desc": "decision 14:46 UTC"},
-        {"name": "paper_trade", "status": "ok", "last": "—", "desc": "signals logged"},
-        {"name": "monitor_fills", "status": "ok", "last": "—", "desc": "every 30 min"},
-        {"name": "reconcile", "status": "ok", "last": "—", "desc": "04:00 UTC nightly"},
-    ]
+    from dashboard.jobs import job_health, next_trade
+    next_cron = next_trade()
+    crons = job_health()
 
     # Alerts: derive from halts + recent activity
     alerts = []
     for city in cities_payload:
         if city.get("haltNote"):
             alerts.append({"lvl": "warn", "ts": "now", "msg": f"{city['name']} {city['haltNote']}"})
+    for j in crons:
+        if j["status"] != "ok":
+            alerts.append({"lvl": "err" if j["status"] == "error" else "warn", "ts": j["last"],
+                           "msg": f"{j['name']}: " + ("last run failed" if j["status"] == "error" else "has not run on time")})
+    if acct["error"]:
+        alerts.append({"lvl": "warn", "ts": "now", "msg": "Kalshi is not answering"
+                       + (f"; balances are {acct['ageS']}s old" if acct["ageS"] is not None else "")})
     if not alerts:
         alerts.append({"lvl": "ok", "ts": _et().strftime("%H:%M"), "msg": "All systems nominal."})
 
-    # HRRR data freshness
-    hrrr = _hrrr_freshness()
+    forecast = _forecast_freshness()
 
     # Mark-to-market unrealized PnL across all open positions today.
     # _open_positions uses the latest bid-side snapshot for the mark.
     today_unrealized = sum(p["unreal"] for p in positions_rows)
     n_open_contracts = sum(p["qty"] for p in positions_rows)
 
-    # Account portfolio value. PREFER Kalshi's authoritative portfolio_value
-    # (get_balance) — it marks EVERY open position, including manual trades made
-    # outside the bot (e.g. cities the cron doesn't run). Computing it from
-    # live_trades alone undercounts the real account whenever you hold positions
-    # the bot didn't place. Fall back to the bot-position sum only if Kalshi
-    # didn't return the field.
-    bot_portfolio_value = 0.0
-    for p in positions_rows:
-        if p["side"] == "YES":
-            # mark = yes_bid → position close value = qty × yes_bid / 100
-            bot_portfolio_value += p["qty"] * p["mark"] / 100.0
-        else:
-            # mark stored is yes_ask (YES-eq mark); NO close value = qty × (100 - yes_ask) / 100
-            bot_portfolio_value += p["qty"] * (100 - p["mark"]) / 100.0
-    portfolio_value = round(kalshi_portfolio_value if kalshi_portfolio_value is not None
-                            else bot_portfolio_value, 2)
-    total_account_value = round(balance + portfolio_value, 2)
-
-    # Cumulative + today display values. PREFER the Kalshi reconciliation: its
-    # cumulative.total == account_value − deposits (the headline that must match
-    # Kalshi reality), and it captures manual trades the live_trades view misses.
-    # Fall back to the live_trades numbers when the Kalshi call failed.
-    if recon_acct is not None:
-        cum_realized_disp = recon_acct["realized_total"]
-        cum_win_rate = recon_acct["win_rate"]
-        cum_n_settled = recon_acct["n_settled"]
-        today_realized_disp = recon_acct["today_realized"]
-        # UNREALIZED comes from the live positions, NOT from recon. recon is
-        # cached 60s (it paginates settlements), so taking its unrealized froze
-        # this column for a minute at a time while the positions table ticked
-        # with the WS marks beside it. Both mark the same Kalshi positions;
-        # positions_rows is simply the fresher of the two.
-        cum_unreal_disp = today_unrealized
-        today_unreal_disp = today_unrealized
-        cum_total = round(cum_realized_disp + today_unrealized, 2)
-        today_total_disp = round(today_realized_disp + today_unrealized, 2)
-        cum_return_pct = round((cum_total / 3050.0) * 100, 1)
-    else:
-        cum_total = round(cum_realized + today_unrealized, 2)
-        cum_realized_disp = round(cum_realized, 2)
-        cum_unreal_disp = round(today_unrealized, 2)
-        cum_return_pct = round((cum_total / 3050.0) * 100, 1)
-        cum_win_rate = round(win_rate, 3)
-        cum_n_settled = int(n_settled)
-        today_total_disp = round(today_realized + today_unrealized, 2)
-        today_realized_disp = round(today_realized, 2)
-        today_unreal_disp = round(today_unrealized, 2)
-
-    # Balance reconciliation: deposits + realized trading P&L + referral credit =
-    # flat-state equity. `realized` here is the Kalshi-authoritative cumulative
-    # realized (settled + intraday), so reconciledEquity + open-position marks =
-    # the live account balance. `balance` is live equity (cash + open marks);
-    # the gap to reconciledEquity is capital deployed in open positions.
-    reconcile = {
-        "deposits": STARTING_CAPITAL,
-        "realized": round(cum_realized_disp, 2),
-        "credit": KALSHI_NON_TRADE_CREDITS,
-        "reconciledEquity": round(STARTING_CAPITAL + cum_realized_disp
-                                  + KALSHI_NON_TRADE_CREDITS, 2),
-        "balance": total_account_value,
-        "deployed": round(portfolio_value + open_orders_collateral, 2),
-    }
+    # One definition for every total: settled results from the two trade tables,
+    # plus open positions at the price they could be sold for right now.
+    balance, portfolio_value, own_marks = kalshi_value(acct, live_marks, kalshi_positions)
+    total_account_value = None if balance is None else round(balance + portfolio_value, 2)
+    pm_real, pm_today = float(venue_pnl["PM"][0]), float(venue_pnl["PM"][1])
+    k_unreal = round(sum(p["unreal"] for p in kalshi_positions), 2)
+    venues = [
+        {"venue": "K", "name": "Kalshi", "realized": round(cum_realized, 2), "unrealized": k_unreal,
+         "today": round(today_realized + k_unreal, 2)},
+        {"venue": "PM", "name": "Polymarket", "realized": round(pm_real, 2), "unrealized": pm_unreal,
+         "today": round(pm_today + pm_unreal, 2)},
+    ]
+    n_all = int(n_settled) + int(pm_settled)
+    today_unreal_disp = round(k_unreal + pm_unreal, 2)
+    today_realized_disp = round(today_realized + pm_today, 2)
+    cum_realized_disp = round(cum_realized + pm_real, 2)
+    today_total_disp = round(today_realized_disp + today_unreal_disp, 2)
+    cum_total = round(cum_realized_disp + today_unreal_disp, 2)
+    cum_win_rate = ((n_won + pm_won) / n_all) if n_all else 0.0
+    try:
+        import live_trade as _lt
+        with get_connection() as conn:
+            kill_armed = _lt.get_drawdown_cents(conn, _lt.DRAWDOWN_SINCE) / 100.0 < agg_cum_kill
+    except Exception:
+        kill_armed = cum_realized > -agg_cum_kill
 
     return {
         "id": "live",
         "label": "Live",
         "env": "LIVE",
-        "killArmed": cum_realized > -agg_cum_kill,
+        "killArmed": kill_armed,
         "asOf": _et().strftime("today %H:%M ET"),
         "live": {
             "connected": bool(live.get("connected")),
@@ -632,31 +498,32 @@ def get_live_data(cfg: dict) -> dict:
             "source": "websocket" if live.get("connected") else "rest",
         },
         "balance": total_account_value,         # NOW total = cash + portfolio
-        "cashBalance": round(balance, 2),       # cash component (free / settled)
+        "cashBalance": None if balance is None else round(balance, 2),       # cash component (free / settled)
         "portfolioValue": portfolio_value,      # mark-to-market position value
         "today": {
             "total": round(today_total_disp, 2),
             "realized": round(today_realized_disp, 2),
             "unrealized": round(today_unreal_disp, 2),
-            "trades": int(today_trades),
+            "trades": sum(1 for r in today_orders_rows if r.get("fillPx") is not None),
             "open": n_open_contracts,
         },
         "cumulative": {
             "total": round(cum_total, 2),
             "realizedCum": round(cum_realized_disp, 2),
-            "unrealizedCum": round(cum_unreal_disp, 2),
-            "returnPct": cum_return_pct,
+            "unrealizedCum": round(today_unreal_disp, 2),
             "winRate": round(cum_win_rate, 3),
-            "nSettled": int(cum_n_settled),
+            "nSettled": n_all,
         },
         "openOrders": {"count": open_orders_count, "contracts": open_orders_contracts},
-        "venueBalances": _venue_balances(round(balance, 2), portfolio_value),
-        "hrrr": hrrr,
+        "venues": venues,
+        "venueBalances": _venue_balances(balance, portfolio_value, pm_acct),
+        "feeds": feeds(live, acct, pm_acct),
+        "kalshiAgeS": acct["ageS"], "kalshiError": acct["error"],
+        "forecast": forecast,
         "nextCron": next_cron,
         "series": series,
         "cities": cities_payload,
         "otherCities": other_cities,
-        "reconcile": reconcile,
         "agg": agg,
         "positions": positions_rows,
         "signals": signals_rows,
@@ -718,55 +585,40 @@ def _fmt_age(ts: str | None) -> str:
         return "—"
 
 
-# Polymarket and ForecastEx keep their own trade tables that mirror live_trades
-# with different column names. One normalised SELECT per venue lets the orders /
-# fills / open-orders panels stay venue-agnostic.
-# ponytail: "working" for PM/FX is inferred from the DB (unfilled + unsettled),
-# not polled from the venue like Kalshi's resting orders — a PM IOC that died
-# unfilled reads as working until the reconciler stamps it. Poll the venues if
-# that stops being good enough.
-_VENUE_SQL = {
-    "PM": """
+def _venue_trades(cur, since: date) -> list[dict]:
+    """Polymarket orders for target_date >= since, newest first, in the shape the
+    Kalshi panels already read. Polymarket orders fill at once or die, so they
+    are never "working"; a fill nobody has confirmed yet is "confirming"."""
+    from dashboard.pm_fills import true_fill
+    cur.execute("""
         SELECT placed_at, target_date, ticker,
                CASE WHEN intent LIKE '%%LONG' THEN 'yes' ELSE 'no' END,
                count, limit_price_cents, fill_count, fill_avg_price_cents,
-               settlement, realized_pnl_cents
-        FROM pm_live_trades WHERE target_date >= %s""",
-    "FX": """
-        SELECT placed_at, target_date, fx_contract_id, side,
-               count, limit_price_cents, fill_count, fill_avg_price_cents,
-               settlement, realized_pnl_cents
-        FROM fx_live_trades WHERE target_date >= %s""",
-}
-
-
-def _venue_trades(cur, since: date) -> list[dict]:
-    """Normalised Polymarket + ForecastEx trades placed for target_date >= since,
-    newest first. Shape matches what the orders / fills / open-orders panels
-    already read for Kalshi, plus a `venue` tag."""
+               settlement, realized_pnl_cents, pm_order_id
+        FROM pm_live_trades WHERE target_date >= %s""", (since,))
     out = []
-    for venue, sql in _VENUE_SQL.items():
-        cur.execute(sql, (since,))
-        for placed, td, ticker, side, cnt, lim, fc, fpx, settle, pnl in cur.fetchall():
-            fc, cnt = float(fc or 0), float(cnt)
-            out.append({
-                "venue": venue,
-                "placedAt": placed,
-                "targetDate": td,
-                "time": _et(placed).strftime("%H:%M:%S"),
-                "date": td.strftime("%m-%d"),
-                "_ticker": ticker,               # raw, for joining to signals
-                "ticker": _short_ticker(ticker),
-                "side": (side or "").upper(),
-                "qty": int(cnt),
-                "fillQty": int(fc),
-                "limit": int(lim),
-                "fillPx": round(float(fpx)) if fpx is not None and fc else None,
-                "status": ("filled" if fc >= cnt else "partial" if fc
-                           else "pending" if settle is None else (settle or "unfilled")),
-                "pnl": (float(pnl) / 100.0) if pnl is not None else None,
-                "working": fc < cnt and settle is None,
-            })
+    for placed, td, ticker, side, cnt, lim, fc, fpx, settle, pnl, oid in cur.fetchall():
+        fc, fpx, sure = true_fill(oid, fc, fpx, settle, td, _et().date())
+        cnt = float(cnt)
+        out.append({
+            "venue": "PM",
+            "placedAt": placed,
+            "targetDate": td,
+            "time": _et(placed).strftime("%H:%M:%S"),
+            "date": td.strftime("%m-%d"),
+            "_ticker": ticker,               # raw, for joining to signals
+            "ticker": _short_ticker(ticker),
+            "side": (side or "").upper(),
+            "qty": round(cnt, 2),
+            "fillQty": round(fc, 2),
+            "limit": int(lim),
+            "fillPx": round(fpx) if fpx is not None and fc else None,
+            "fillAvg": fpx,
+            "status": (settle if settle in ("win", "loss") else
+                       "filled" if fc >= cnt - 1e-9 else "partial" if fc
+                       else "unfilled" if sure else "confirming"),
+            "pnl": (float(pnl) / 100.0) if pnl is not None and fc else None,
+        })
     out.sort(key=lambda r: r["placedAt"], reverse=True)
     return out
 
@@ -800,39 +652,27 @@ def _vwap_entry_yes(fills: list[dict], side: str) -> int | None:
     return int(round(vwap_side if side == "yes" else 100.0 - vwap_side))
 
 
-def _open_positions(today: date, live_marks: dict | None = None) -> list[dict]:
-    """Open positions sourced LIVE from the Kalshi API (authoritative): every
-    held market — bot AND manual trades in cities the cron never runs — with the
-    real fill-VWAP entry, not the bot's limit price. Marks to market via the WS
-    feed, falling back to the DB price snapshot. Bracket/city metadata comes from
-    the `contracts` table. Falls back to the live_trades view if Kalshi is
-    unreachable. Returns {ticker, city, bracket, side, qty, avg, mark, unreal,
-    unrealPct, live}."""
+def _open_positions(today: date, live_marks: dict | None, acct: dict) -> list[dict]:
+    """Open Kalshi weather positions, bot and manual, from the account snapshot.
+    Entry is the true average cost before fees, quantity keeps its decimals, and
+    the mark is the price it could be sold for now (live feed, else the last
+    stored quote)."""
     live_marks = live_marks or {}
+    if acct["error"] and acct["ageS"] is None:
+        return _open_positions_from_db(today, live_marks=live_marks)
     try:
-        from weather_markets.kalshi_api import KalshiClient
-        client = KalshiClient()
-        try:
-            pos_resp = client.get_positions()
-            held = []
-            for p in pos_resp.get("market_positions", []):
-                qty_signed = int(round(float(p.get("position_fp", p.get("position", 0)) or 0)))
-                if qty_signed != 0:
-                    # Kalshi's own cost basis, kept as the fallback entry: the
-                    # get_fills window below only reaches back 200 fills, and an
-                    # older position falls outside it → _vwap_entry_yes returns
-                    # None → the row used to mark at 0¢ and report $0 unrealized.
-                    held.append((p["ticker"], qty_signed,
-                                 float(p.get("total_traded_dollars") or 0)))
-            if not held:
-                return []
-            fills_by: dict = {}
-            for f in client.get_fills(limit=200).get("fills", []):
-                fills_by.setdefault(f.get("ticker"), []).append(f)
-        finally:
-            client.close()
-
-        tickers = [t for t, _, _ in held]
+        fills_by: dict = {}
+        for f in acct["fills"]:
+            fills_by.setdefault(f.get("ticker"), []).append(f)
+        held = []
+        for p in acct["positions"]:
+            q = float(p.get("position_fp", p.get("position", 0)) or 0)
+            if abs(q) > 1e-9 and _is_weather(p["ticker"]):
+                held.append((p["ticker"], q, float(p.get("market_exposure_dollars") or 0),
+                             float(p.get("fees_paid_dollars") or 0)))
+        if not held:
+            return []
+        tickers = [h[0] for h in held]
         meta: dict = {}
         db_marks: dict = {}
         with get_connection() as conn, conn.cursor() as cur:
@@ -848,17 +688,17 @@ def _open_positions(today: date, live_marks: dict | None = None) -> list[dict]:
                     db_marks[tk] = (int(yb), int(ya))
 
         rows = []
-        for ticker, qty_signed, cost_dollars in held:
+        for ticker, qty_signed, cost_dollars, fees in held:
             side = "yes" if qty_signed > 0 else "no"
             qty = abs(qty_signed)
-            avg_yes = _vwap_entry_yes(fills_by.get(ticker, []), side)
-            if avg_yes is None and qty and cost_dollars:
+            if cost_dollars:
                 per_contract = cost_dollars * 100.0 / qty      # cents on the side held
-                avg_yes = int(round(per_contract if side == "yes" else 100.0 - per_contract))
+                avg_yes = per_contract if side == "yes" else 100.0 - per_contract
+            else:
+                avg_yes = _vwap_entry_yes(fills_by.get(ticker, []), side)
             live_used = ticker in live_marks
             if live_used:
-                yb, ya, _ts = live_marks[ticker]
-                mark = (int(yb), int(ya))
+                mark = live_marks[ticker][:2]
             else:
                 mark = db_marks.get(ticker)
             unreal_cents = 0
@@ -874,8 +714,9 @@ def _open_positions(today: date, live_marks: dict | None = None) -> list[dict]:
                     per_contract = avg_yes - yes_ask
                     cost_basis = 100 - avg_yes
                     display_mark_yes_eq = yes_ask
-                unreal_cents = per_contract * qty
-                unreal_pct = (per_contract / cost_basis * 100) if cost_basis else 0
+                unreal_cents = per_contract * qty - fees * 100     # settled results are after fees too
+                paid = cost_basis * qty + fees * 100
+                unreal_pct = unreal_cents / paid * 100 if paid else 0
             st, bt, sl, sh = meta.get(ticker, (ticker.split("-")[0], "", None, None))
             if bt == "greater_than" and sl is not None:
                 bracket_lbl = f"≥{int(sl)+1}°F"
@@ -886,16 +727,19 @@ def _open_positions(today: date, live_marks: dict | None = None) -> list[dict]:
             else:
                 bracket_lbl = ticker.split("-")[-1]
             rows.append({
+                "venue": "K",
                 "ticker": _short_ticker(ticker),
                 "city": st,
                 "bracket": bracket_lbl,
                 "side": side.upper(),
-                "qty": qty,
-                "avg": avg_yes if avg_yes is not None else 0,
-                "mark": int(display_mark_yes_eq),
+                "qty": round(qty, 2),
+                "avg": round(avg_yes, 1) if avg_yes is not None else 0,
+                "mark": round(display_mark_yes_eq, 1) if mark is not None else None,
                 "unreal": round(unreal_cents / 100.0, 2),
                 "unrealPct": round(unreal_pct, 1),
                 "live": live_used,
+                "value": None if mark is None else round(qty * (mark[0] if side == "yes" else 100 - mark[1]) / 100.0, 2),
+                "fees": round(fees, 2),
             })
         rows.sort(key=lambda r: r["ticker"])
         return rows
@@ -957,7 +801,7 @@ def _open_positions_from_db(today: date, live_marks: dict | None = None) -> list
         # Overlay LIVE WS marks (cent-accurate, never frozen) over the DB snapshot.
         live_used = set()
         for tk, (yb, ya, _ts) in live_marks.items():
-            marks[tk] = (int(yb), int(ya))
+            marks[tk] = (yb, ya)
             live_used.add(tk)
 
         for ticker, side, qty, fill_px_yes_eq, station_id, bt, sl, sh in trade_rows:
@@ -1015,114 +859,118 @@ def _open_positions_from_db(today: date, live_marks: dict | None = None) -> list
     return rows
 
 
-def _venue_open_positions(cur, today: date) -> dict:
-    """Unrealized $ per (venue, station) for Polymarket + ForecastEx: rows that
-    filled and have not settled yet, marked on the newest quote we hold.
-
-    All three venues snapshot into the same `prices` table, so this is the same
-    side-adjusted-bid mark _open_positions() uses for Kalshi — with one caveat:
-    IBKR serves no bid/ask for ForecastEx, so FX marks on LAST TRADE. That is
-    softer than a bid, so FX unrealized is indicative, not a close-now value.
-    """
-    # An unsettled fill older than yesterday means the reconciler did not run —
-    # that is an ops problem, not an open position.
-    since = today - timedelta(days=1)
-    out: dict = {}
-
-    cur.execute("""
-        SELECT CASE WHEN t.intent LIKE '%%LONG' THEN 'yes' ELSE 'no' END,
-               c.station_id, t.fill_count, t.fill_avg_price_cents, pr.yes_bid, pr.yes_ask
-        FROM pm_live_trades t
-        JOIN contracts c ON c.ticker = t.ticker
-        JOIN LATERAL (SELECT yes_bid, yes_ask FROM prices
-                      WHERE ticker = t.ticker ORDER BY snapshot_at DESC LIMIT 1) pr ON TRUE
-        WHERE t.settlement IS NULL AND t.fill_count > 0 AND t.target_date >= %s""", (since,))
-    for side, station, qty, entry, yes_bid, yes_ask in cur.fetchall():
-        mark = yes_bid if side == "yes" else (None if yes_ask is None else 100 - yes_ask)
-        if mark is None or entry is None:
-            continue
-        k = ("PM", station)
-        out[k] = out.get(k, 0.0) + (mark - float(entry)) * float(qty) / 100.0
-
-    cur.execute("""
-        SELECT t.side, t.station_id, t.fill_count, t.fill_avg_price_cents, pr.last_price
-        FROM fx_live_trades t
-        JOIN LATERAL (SELECT last_price FROM prices
-                      WHERE ticker = t.fx_contract_id ORDER BY snapshot_at DESC LIMIT 1) pr ON TRUE
-        WHERE t.settlement IS NULL AND t.fill_count > 0 AND t.target_date >= %s""", (since,))
-    for side, station, qty, entry, last in cur.fetchall():
-        if last is None or entry is None:
-            continue
-        mark = last if side == "yes" else 100 - last
-        k = ("FX", station)
-        out[k] = out.get(k, 0.0) + (mark - float(entry)) * float(qty) / 100.0
+def _pm_open_positions(cur, today: date, rows: list[dict]) -> list[dict]:
+    """Filled, unsettled Polymarket orders, marked at the last stored quote for
+    the side held. Prices are for that side, so a NO bought at 26c shows 26c."""
+    held = [r for r in rows if r["fillQty"] > 0 and r["status"] not in ("win", "loss")]
+    if not held:
+        return []
+    cur.execute("""SELECT DISTINCT ON (ticker) ticker, yes_bid, yes_ask FROM prices
+                   WHERE ticker = ANY(%s) ORDER BY ticker, snapshot_at DESC""",
+                ([r["_ticker"] for r in held],))
+    quotes = {t: (b, a) for t, b, a in cur.fetchall()}
+    cur.execute("SELECT ticker, station_id FROM contracts WHERE ticker = ANY(%s)",
+                ([r["_ticker"] for r in held],))
+    station = dict(cur.fetchall())
+    out = []
+    for r in held:
+        bid, ask = quotes.get(r["_ticker"], (None, None))
+        mark = bid if r["side"] == "YES" else (None if ask is None else 100 - ask)
+        avg = r["fillAvg"]
+        unreal = 0.0 if mark is None else (float(mark) - avg) * r["fillQty"] / 100.0
+        out.append({"venue": "PM", "ticker": r["ticker"], "city": station.get(r["_ticker"]),
+                    "bracket": _bracket_label(r["_ticker"].split("-")[-1]) + "°F",
+                    "side": r["side"], "qty": r["fillQty"], "avg": round(avg, 1),
+                    "mark": None if mark is None else int(mark), "unreal": round(unreal, 2),
+                    "unrealPct": round(100.0 * (float(mark) - avg) / avg, 1) if mark is not None and avg else 0.0,
+                    "live": False})
     return out
 
 
-@ttl_cache(60)
-def _venue_balances(kalshi_cash: float, kalshi_portfolio: float) -> dict:
-    """Cash on each venue we trade. Kalshi's numbers are already fetched by the
-    caller; Polymarket and IBKR each cost a REST round-trip, hence the 60s cache
-    on a payload the browser polls every 2s.
+def _pm_acct() -> dict:
+    from dashboard.pm_account import pm_account
+    return pm_account()
 
-    Every venue is independently best-effort: one unreachable gateway shows as
-    an error row instead of blanking the panel or failing the poll.
-    """
-    rows = [{"venue": "K", "name": "Kalshi", "cash": round(kalshi_cash, 2),
-             "positions": round(kalshi_portfolio, 2),
-             "total": round(kalshi_cash + kalshi_portfolio, 2),
-             "note": "cash · position marks", "error": None}]
 
-    row = {"venue": "PM", "name": "Polymarket", "cash": None, "positions": None,
-           "total": None, "note": None, "error": None}
-    try:
-        from weather_markets.polymarket import PolymarketClient
-        with PolymarketClient() as c:
-            b = (c.get_balance().get("balances") or [{}])[0]
-        row["total"] = round(float(b.get("currentBalance") or 0), 2)
-        row["cash"] = round(float(b.get("buyingPower") or 0), 2)
-        # USDC held against resting orders — Polymarket's analogue of Kalshi's
-        # order collateral, not a marked position value.
-        row["positions"] = round(float(b.get("marginRequirement") or 0), 2)
-        row["note"] = "buying power · order margin"
-    except Exception as e:
-        row["error"] = type(e).__name__
+def _pm_live_positions(cur, pm: dict) -> list[dict]:
+    """The venue's own open weather positions, marked at what they sell for now."""
+    held = [p for p in pm["positions"] if "-temp-" in p["slug"]]
+    if not held:
+        return []
+    cur.execute("SELECT ticker, station_id FROM contracts WHERE ticker = ANY(%s)",
+                ([p["slug"] for p in held],))
+    station = dict(cur.fetchall())
+    return [{"venue": "PM", "ticker": _short_ticker(p["slug"]), "city": station.get(p["slug"]),
+             "bracket": _bracket_label(p["slug"].split("-")[-1]) + "°F",
+             "side": p["side"], "qty": round(p["qty"], 2), "avg": round(p["avg"], 1),
+             "mark": None if p["mark"] is None else round(p["mark"], 1),
+             "unreal": round(p["unreal"] or 0.0, 2),
+             "unrealPct": round(100 * p["unreal"] / p["cost"], 1) if p["unreal"] is not None and p["cost"] else 0.0,
+             "live": pm["error"] is None, "value": p["value"], "fees": round(p["fees"], 2)} for p in held]
+
+
+def kalshi_value(acct: dict, live_marks: dict, weather: list[dict]) -> tuple:
+    """(cash, value of open positions, ours?). Positions are valued at what they
+    sell for now, the same price every profit figure uses. Kalshi's own number
+    (last trade) is used only if some position has no quote."""
+    if acct["cash"] is None:
+        return None, None, False
+    total = 0.0
+    priced = {p["ticker"]: p.get("value") for p in weather}
+    for p in acct["positions"]:
+        q = float(p.get("position_fp", p.get("position", 0)) or 0)
+        if abs(q) < 1e-9:
+            continue
+        tk = p["ticker"]
+        if _is_weather(tk):
+            v = priced.get(_short_ticker(tk))
+        elif tk in live_marks:
+            yb, ya = live_marks[tk][:2]
+            v = abs(q) * (yb if q > 0 else 100 - ya) / 100.0
+        else:
+            v = None
+        if v is None:
+            return acct["cash"], acct["portfolio"], False
+        total += v
+    return acct["cash"], round(total, 2), True
+
+
+def feeds(ws: dict, acct: dict, pm: dict) -> list[dict]:
+    """How old each venue's numbers are, in seconds. None = never loaded."""
+    k_age = acct["ageS"] if acct["error"] else 0
+    return [{"name": "Kalshi", "ageS": k_age if ws.get("connected") else None if k_age is None else max(k_age, 1),
+             "live": bool(ws.get("connected")) and not acct["error"],
+             "note": None if ws.get("connected") else "prices up to 5 min old"},
+            {"name": "Polymarket", "ageS": pm["ageS"], "live": pm["error"] is None, "note": pm["error"]}]
+
+
+def _venue_balances(kalshi_cash: float | None, kalshi_portfolio: float | None, pm: dict) -> dict:
+    """Money on each venue. One that does not answer shows as an error row and
+    the total is marked incomplete; it never counts as $0."""
+    ok = kalshi_cash is not None
+    rows = [{"venue": "K", "name": "Kalshi", "cash": round(kalshi_cash, 2) if ok else None,
+             "positions": round(kalshi_portfolio, 2) if ok else None,
+             "total": round(kalshi_cash + kalshi_portfolio, 2) if ok else None,
+             "note": None, "error": None if ok else "not answering"}]
+    row = {"venue": "PM", "name": "Polymarket", "cash": None, "positions": None, "total": None,
+           "note": None, "error": None if pm["cash"] is not None else "not answering"}
+    if pm["cash"] is not None:
+        # no bid at all means it can not be sold: count what was paid, not $0
+        pos = sum(p["value"] if p["value"] is not None else p["cost"] for p in pm["positions"])
+        row.update(cash=round(pm["cash"], 2), positions=round(pos, 2), total=round(pm["cash"] + pos, 2))
+        if pm["error"] and pm["ageS"] > 60:
+            row["note"] = f"{pm['ageS'] // 60} min old"
     rows.append(row)
-
-    row = {"venue": "FX", "name": "ForecastEx", "cash": None, "positions": None,
-           "total": None, "note": "IBKR net liquidation", "error": None}
-    try:
-        from weather_markets.ibkr import IBKRClient
-        # 4s, not the client's 30s default: a WEDGED gateway accepts the socket
-        # and never answers, and this runs inside a request the browser polls
-        # every 2s. IBKRClient has no close(), so drop its httpx client by hand.
-        c = IBKRClient(timeout=4.0)
-        try:
-            row["total"] = round(float(c.net_liquidation()), 2)
-        finally:
-            c._client.close()
-    except Exception as e:
-        # 401 = the gateway is up but the SSO session lapsed; it needs a
-        # re-login, which no dashboard poll can do for it.
-        row["error"] = ("gateway not authenticated" if "401" in str(e)
-                        else f"{type(e).__name__}: {str(e)[:60]}")
-    rows.append(row)
-
     known = [r["total"] for r in rows if r["total"] is not None]
-    return {"venues": rows, "total": round(sum(known), 2),
-            "complete": len(known) == len(rows)}
+    return {"venues": rows, "total": round(sum(known), 2), "complete": len(known) == len(rows)}
 
 
 def _venue_city_cards(venue_pnl: dict, venue_unreal: dict | None = None) -> list[dict]:
-    """City cards for the two non-Kalshi venues, in the same shape as the Kalshi
+    """City card for Polymarket, in the same shape as the Kalshi
     cards. Every dial is read from the trader's own module, so a card can't drift
     from the rails that module actually enforces.
-
-    Unrealized comes from _venue_open_positions() — filled-but-unsettled rows
-    marked on the newest snapshot in `prices`.
     """
     from dashboard.data_polymarket import _LIVE as pm, CITY_NAMES as PM_CITY
-    import live_trade_forecastex as fx
 
     venue_unreal = venue_unreal or {}
     real, td, n, spend = venue_pnl.get("PM", (0.0, 0.0, 0, 0.0))
@@ -1134,7 +982,7 @@ def _venue_city_cards(venue_pnl: dict, venue_unreal: dict | None = None) -> list
         "model": pm.MODEL_SOURCE.replace("PM live probe ", ""),
         "status": "halted" if halted else "active",
         "realized": round(real, 2),
-        "unrealized": (pm_unreal := round(venue_unreal.get(("PM", pm.STATION), 0.0), 2)),
+        "unrealized": (pm_unreal := round(venue_unreal.get("PM", 0.0), 2)),
         "today": round(td + pm_unreal, 2),
         "orders": int(n),
         "budget": int(pm.DAILY_SPEND_CAP_CENTS / 100),
@@ -1153,42 +1001,14 @@ def _venue_city_cards(venue_pnl: dict, venue_unreal: dict | None = None) -> list
         "stake": f"{pm.CONTRACTS_PER_SIGNAL:g}u",
     }]
 
-    for code, cfg in fx.CITY_CONFIG.items():
-        real, td, n, _ = venue_pnl.get(("FX", code), (0.0, 0.0, 0, 0.0))
-        reason = fx.halted(code)
-        cards.append({
-            "venue": "FX",
-            "name": cfg["name"],
-            "code": code,
-            "model": f"{cfg['strategy']} · {cfg['product']}",
-            "status": "halted" if reason else "active",
-            "realized": round(real, 2),
-            "unrealized": (fx_unreal := round(venue_unreal.get(("FX", code), 0.0), 2)),
-            "today": round(td + fx_unreal, 2),
-            "orders": int(n),
-            "budget": int(cfg["daily_loss_limit_dollars"]),
-            "contracts": int(cfg["contracts"] * cfg["max_picks"]),
-            "haltNote": f"HALTED — {reason}" if reason else None,
-            "risk": {
-                "cumUsed": round(max(0.0, -real), 2),
-                "cumKill": int(fx.CUMULATIVE_KILL_DOLLARS),
-                "todayUsed": round(max(0.0, -td), 2),
-                "todayKill": int(cfg["daily_loss_limit_dollars"]),
-            },
-            "edgeThresh": f"{int(cfg['edge_threshold'] * 100)}%",
-            "stake": f"{cfg['contracts']}u",
-        })
     return cards
 
 
 def _today_signals(city_config: dict, today: date) -> list[dict]:
-    """Today's signals across all three live venues, each joined to its own trade
+    """Today's signals on both automated venues, each joined to its own trade
     table so the panel actually shows signal -> order -> fill -> P&L.
 
-    Kalshi + Polymarket signals come from paper_trades (skipping cities where
-    is_active=False, so halted markets don't surface paper signals). ForecastEx
-    has no paper log — its signals only exist as the rows its live trader wrote,
-    so those double as the signal record.
+    Signals come from paper_trades, skipping cities we no longer trade.
     """
     rows = []
     try:
@@ -1243,50 +1063,36 @@ def _today_signals(city_config: dict, today: date) -> list[dict]:
                 emit("PM", ticker, mp, mkt, edge,
                      "YES" if pos == "BUY_YES" else "NO", pm_live.EDGE_THRESHOLD)
 
-            # ForecastEx: the live rows ARE the signal record.
-            cur.execute("""
-                SELECT fx_contract_id, model_prob_yes, market_last_prob, edge, side, strike
-                FROM fx_live_trades WHERE target_date = %s ORDER BY ABS(edge) DESC""", (today,))
-            for ticker, mp, mkt, edge, side, strike in cur.fetchall():
-                if mp is None or mkt is None or edge is None:
-                    continue
-                emit("FX", ticker, mp, mkt, edge, (side or "").upper(), 0.0,
-                     bracket=f">{strike:g}")
-
             rows.sort(key=lambda r: -abs(r["edge"]))
     except Exception:
         pass
     return rows
 
 
-def _next_cron_info() -> dict:
-    """Compute next cron fire time. Hardcoded to 14:46 UTC (KORD live)."""
-    now = datetime.now(timezone.utc)
-    fire = now.replace(hour=14, minute=46, second=0, microsecond=0)
-    if fire <= now:
-        fire = fire + timedelta(days=1)
-    in_min = int((fire - now).total_seconds() / 60)
-    return {"label": "live_trade", "at": fire.strftime("%H:%M UTC"), "inMin": in_min}
+def forecast_state(latest: dict, now: datetime) -> dict:
+    """Are today's 00Z GEFS and ECMWF runs in for Miami? Both are needed by the
+    14:45 UTC model run; before 14:00 yesterday's are still normal."""
+    need = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if now.hour < 14:
+        need -= timedelta(days=1)
+    late = [m for m in ("gefs", "ifs") if latest.get(m) is None or latest[m] < need]
+    label = {"gefs": "GEFS", "ifs": "ECMWF"}
+    if late:
+        return {"status": "warn", "text": "late", "detail": "missing " + " and ".join(label[m] for m in late)}
+    oldest = min(latest[m] for m in ("gefs", "ifs"))
+    return {"status": "ok", "text": "up to date", "detail": f"run {oldest.strftime('%m-%d %Hz')}"}
 
 
-def _hrrr_freshness() -> dict:
-    """Check HRRR forecast freshness for KORD today."""
+@ttl_cache(60)
+def _forecast_freshness() -> dict:
     try:
         with get_connection() as conn, conn.cursor() as cur:
-            cur.execute("""
-                SELECT MAX(init_time) FROM forecasts
-                WHERE model='hrrr' AND station_id='KORD'
-            """)
-            last_init = cur.fetchone()[0]
-        if last_init is None:
-            return {"age": "—", "status": "warn"}
-        age_h = (datetime.now(timezone.utc) - last_init).total_seconds() / 3600
-        if age_h < 12:
-            return {"age": f"{int(age_h * 60)}m" if age_h < 1 else f"{age_h:.1f}h", "status": "ok"}
-        return {"age": f"{int(age_h)}h", "status": "warn"}
+            cur.execute("""SELECT model, MAX(init_time) FROM forecasts
+                           WHERE model IN ('gefs', 'ifs') AND station_id = 'KMIA'
+                             AND init_time > now() - interval '4 days' GROUP BY 1""")
+            return forecast_state(dict(cur.fetchall()), datetime.now(timezone.utc))
     except Exception:
-        return {"age": "—", "status": "warn"}
-
+        return {"status": "warn", "text": "unknown", "detail": "could not check"}
 
 
 def _live_trade_config() -> dict:
