@@ -110,3 +110,24 @@ def test_fresh_serves_old_value_while_refreshing_and_clear_wins():
     f.cache_clear()
     gate.set()
     assert f() == 3                                 # 2 was read before the clear
+
+
+def test_an_older_copy_of_the_robinhood_page_never_replaces_a_newer_one(monkeypatch):
+    import datetime as d, sys
+    sys.path.insert(0, "scripts")
+    import ingest_robinhood_book as rh
+    from dashboard import data_forecastex as fx
+    day = d.date(2026, 12, 3)
+    def page(bid, upd):
+        return ({"T": {"yes_bid_price": bid, "yes_ask_price": "0.60", "last_trade_price": bid, "updated_at": upd}},
+                d.datetime.now(d.timezone.utc))
+    pages = [page("0.28", "2026-12-03T18:06:54Z"), page("0.38", "2026-12-03T17:57:38Z"), page("0.30", "2026-12-03T18:09:00Z")]
+    monkeypatch.setattr(rh, "fetch_quotes", lambda *a, **k: pages.pop(0))
+    monkeypatch.setattr(fx, "_BOOK_CACHE", {})
+    got = []
+    for _ in range(3):
+        got.append(fx._live_book(None, "KLAX", day)["T"])
+        fx._BOOK_CACHE[("KLAX", day)][0] -= 60
+    assert [g[0] for g in got] == [28, 28, 30]
+    assert got[1][4] == got[0][4]                  # and it keeps its real age
+    assert fx._BOOK_CACHE[("KLAX", day)][3]["T"] == 30
