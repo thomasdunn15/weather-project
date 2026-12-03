@@ -131,3 +131,15 @@ def test_an_older_copy_of_the_robinhood_page_never_replaces_a_newer_one(monkeypa
     assert [g[0] for g in got] == [28, 28, 30]
     assert got[1][4] == got[0][4]                  # and it keeps its real age
     assert fx._BOOK_CACHE[("KLAX", day)][3]["T"] == 30
+
+
+def test_robinhood_age_is_when_prices_changed_not_when_the_page_was_made():
+    from datetime import datetime, timezone
+    from dashboard.data_desk import _rh_feed
+    now = datetime(2026, 12, 3, 18, 36, tzinfo=timezone.utc)
+    lax, mia = {"quoteAt": "2026-12-03T18:35:40.942639489Z"}, {"quoteAt": "2026-12-03T18:06:00.000000001Z"}
+    ok = _rh_feed({"cities": [lax]}, now)
+    assert ok["live"] and 15 <= ok["ageS"] <= 25
+    old = _rh_feed({"cities": [lax, mia]}, now)
+    assert not old["live"] and old["ageS"] >= 1795 and "app" in old["note"]
+    assert _rh_feed({}, now)["ageS"] is None
