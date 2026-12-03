@@ -13,7 +13,7 @@ Hard rails (change deliberately, log in docs/decisions/):
   - cumulative realized P&L < -$300 -> writes halt/PMKMIA itself and aborts
   - daily spend cap $300 notional
 Settlement: each run first scores yesterday's unsettled rows from observations
-(PM bracket semantics via kalshi_equivalent_bracket, PM taker fee 6bps formula)
+(PM bracket semantics via kalshi_equivalent_bracket, PM taker fee 7c·p·(1-p) formula)
 so the cumulative kill switch sees current P&L. It depends on fill_count, which
 scripts/reconcile_pm_trades.py writes at 13:05 and 20:05 — without that cron
 every trade reads as a no-fill and the kill switch can never fire.
@@ -72,7 +72,7 @@ def order_bound_cents(entry: int) -> int:
 
 def pm_taker_fee_cents(price_cents: float, contracts: float) -> float:
     p = price_cents / 100.0
-    return 6.0 * p * (1 - p) * contracts
+    return 7.0 * p * (1 - p) * contracts
 
 
 def choose_signals(quotes_probs: list[dict]) -> list[dict]:

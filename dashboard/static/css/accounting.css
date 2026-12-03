@@ -27,14 +27,14 @@
 .safe-eq { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .eq-term { display: flex; flex-direction: column; gap: 5px; }
 .eq-term b { font: 600 17px/1 var(--mono); color: var(--text-hi); }
-.eq-term .k { font: 600 9.5px/1 var(--ui); letter-spacing: 0.11em; text-transform: uppercase; color: var(--text-lo); }
+.eq-term .k { font: 500 12px/1.2 var(--ui); color: var(--text-lo); }
 .eq-op { font: 400 20px/1 var(--mono); color: var(--text-lo); align-self: flex-start; margin-top: 2px; }
 
 /* ---------- 4-up balances strip ---------- */
 .acct-metrics { display: grid; grid-template-columns: repeat(4, 1fr); }
 .acct-metrics .m { padding: 15px 18px; border-right: 1px solid var(--border); }
 .acct-metrics .m:last-child { border-right: 0; }
-.acct-metrics .m .ml { font: 600 9.5px/1 var(--ui); letter-spacing: 0.12em; text-transform: uppercase; color: var(--text-lo); }
+.acct-metrics .m .ml { font: 500 12px/1.2 var(--ui); color: var(--text-lo); }
 .acct-metrics .m .mv { font: 600 22px/1 var(--mono); margin-top: 9px; }
 .acct-metrics .m .ms { font: 500 10.5px/1 var(--mono); color: var(--text-faint); margin-top: 6px; }
 
@@ -47,7 +47,7 @@
 .lrow .lbl small { color: var(--text-lo); font-family: var(--mono); font-size: 11px; }
 .lrow .val { font: 600 13px/1 var(--mono); color: var(--text-hi); white-space: nowrap; }
 .lrow.total { border-top: 1px solid var(--border-strong); border-bottom: 0; margin-top: 3px; padding-top: 12px; }
-.lrow.total .lbl { color: var(--text-hi); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; font-size: 11px; }
+.lrow.total .lbl { color: var(--text-hi); font-weight: 600; font-size: 11px; }
 .lrow.total .val { font-size: 17px; }
 .lrow .hint { cursor: help; color: var(--text-lo); border-bottom: 1px dotted var(--text-faint); }
 
@@ -55,7 +55,7 @@
 .rate-ctrl { display: flex; align-items: center; gap: 12px 16px; flex-wrap: wrap;
              padding: 13px 16px; background: var(--bg-2);
              border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-.rate-ctrl .cl { font: 600 9.5px/1 var(--ui); letter-spacing: 0.13em; text-transform: uppercase; color: var(--text-lo); }
+.rate-ctrl .cl { font: 500 12px/1.2 var(--ui); color: var(--text-lo); }
 .rate-input {
   width: 72px; font: 500 12.5px/1 var(--mono); color: var(--text-hi);
   background: var(--bg-inset); border: 1px solid var(--border-strong);
@@ -70,7 +70,7 @@
 
 /* ---------- tax-basis comparison (realized vs withdrawn) ---------- */
 .scen { padding: 2px 16px 14px; border-top: 1px solid var(--border); }
-.scen-head { font: 600 9.5px/1 var(--ui); letter-spacing: 0.13em; text-transform: uppercase; color: var(--text-lo); padding: 12px 0 2px; }
+.scen-head { font: 500 12px/1.2 var(--ui); color: var(--text-lo); padding: 12px 0 2px; }
 .scen-note { font: 500 11px/1.55 var(--mono); color: var(--text-lo); margin-top: 9px; }
 
 /* ---------- transfer history: reuse table.dt; direction-tinted amount ---------- */
@@ -95,3 +95,5 @@
   .safe-figure { font-size: 38px; }
   .safe-eq { gap: 12px; }
 }
+
+.acct-grid { align-items: start; }

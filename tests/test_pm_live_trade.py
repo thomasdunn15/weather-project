@@ -39,7 +39,7 @@ def test_parse_fills_handles_missing_and_averages():
 
 
 def test_pm_taker_fee():
-    assert abs(mod.pm_taker_fee_cents(50, 100) - 150.0) < 1e-9  # $1.50 per 100 @ 50c
+    assert abs(mod.pm_taker_fee_cents(50, 100) - 175.0) < 1e-9  # $1.75 per 100 @ 50c
 
 
 def test_order_bound_adds_slippage_allowance_capped():

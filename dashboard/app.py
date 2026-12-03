@@ -34,7 +34,7 @@ from dashboard.data_backtest import fetch_city_payload, list_cities
 from dashboard.data_accounting import get_accounting_data
 from dashboard.data_digest import get_digest_data
 from dashboard.kalshi_ws import service as live_service
-from dashboard.ttl_cache import ttl_cache
+from dashboard.ttl_cache import fresh, ttl_cache
 from dashboard.auth import AuthMiddleware, router as auth_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -68,10 +68,10 @@ def _json(payload) -> Response:
     return Response(json.dumps(payload, default=str), media_type="application/json")
 
 
-@ttl_cache(2)
+@fresh(1.5)
 def _live_payload() -> dict:
-    """Live telemetry, recomputed at most every 2s. Marks come from the WS
-    service (continuous, cent-accurate); cash/orders are live REST. The 2s cache
+    """Live telemetry, recomputed at most every 1.5s. Marks come from the WS
+    service (continuous, cent-accurate); cash/orders are live REST. The cache
     bounds DB/REST work while the browser polls at the same cadence."""
     return get_live_data(_live_trade_config())
 
@@ -129,11 +129,11 @@ def api_backtest(
     return _json(fetch_city_payload(city, sel, sizing, amount, depth, edge))
 
 
-@ttl_cache(60)
+@fresh(4)
 def _accounting_payload() -> dict:
     """Accounting: tax reserve + withdrawals + safe-to-withdraw from live Kalshi.
-    60s TTL — funding/settlement data changes slowly and each build makes several
-    read-only Kalshi REST calls."""
+    Balances come from the same snapshot the Live page uses; transfers are
+    reread every 5 minutes."""
     return get_accounting_data()
 
 
@@ -142,10 +142,10 @@ def api_accounting() -> Response:
     return _json(_accounting_payload())
 
 
-@ttl_cache(60)
+@fresh(5)
 def _polymarket_payload() -> dict:
     """Polymarket tab: live-probe rails/trades + 5-city paper tracking.
-    60s TTL — pure local DB reads, cache just bounds per-poll query cost."""
+    Pure local DB reads."""
     from dashboard.data_polymarket import get_polymarket_data
     return get_polymarket_data()
 
@@ -155,12 +155,12 @@ def api_polymarket() -> Response:
     return _json(_polymarket_payload())
 
 
-@ttl_cache(10)
+@fresh(5)
 def _forecastex_payload() -> dict:
     """ForecastEx tab: collector health + liquidity + the cached backtest.
     The backtest itself is NEVER computed here (it downloads settlement
     ladders) — data_forecastex reads data/forecastex_backtest.json and
-    reports its age. 60s TTL bounds the per-poll DB cost."""
+    reports its age."""
     from dashboard.data_forecastex import get_forecastex_data
     return get_forecastex_data()
 
@@ -170,15 +170,16 @@ def api_forecastex() -> Response:
     return _json(_forecastex_payload())
 
 
-@ttl_cache(15)
+@fresh(1.5)
 def _desk_payload() -> dict:
     """The phone's first screen. Composed from the three cached payloads above
     plus one small query, so it costs nothing they did not already."""
     from weather_markets.db import get_connection
     from dashboard.data_desk import compose, pm_today_orders
+    from dashboard.data_live import _et
     conn = get_connection()
     try:
-        orders = pm_today_orders(conn, datetime.now(timezone.utc).date())
+        orders = pm_today_orders(conn, _et().date())
     finally:
         conn.close()
     return compose(_live_payload(), _forecastex_payload(), _polymarket_payload(), orders)
@@ -209,6 +210,7 @@ def api_record_entry(body: dict = Body(...)) -> Response:
                         status_code=400, media_type="application/json")
     finally:
         conn.close()
+    _desk_payload.cache_clear()
     _forecastex_payload.cache_clear()   # the tab must show it on the next poll
     return _json(out)
 
@@ -240,6 +242,7 @@ def api_delete_entry(entry_id: int) -> Response:
     finally:
         conn.close()
     _forecastex_payload.cache_clear()
+    _desk_payload.cache_clear()
     return _json(out)
 
 

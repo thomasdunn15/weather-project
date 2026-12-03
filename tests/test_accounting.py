@@ -108,7 +108,7 @@ def test_open_order_margin_counts_buys_only():
          "yes_price_dollars": "0.37", "no_price_dollars": "0.63"},  # sell → no cash locked
     ]
     c = FakeClient(cash=0, pv=0, orders=orders)
-    assert data_accounting._open_order_margin(c) == 5.0   # 100 * 0.05
+    assert data_accounting._open_order_margin(orders) == 5.0   # 100 * 0.05
 
 
 def test_accounting_identity_end_to_end(monkeypatch):
@@ -123,15 +123,20 @@ def test_accounting_identity_end_to_end(monkeypatch):
         orders=[],
     )
     monkeypatch.setattr(data_accounting, "KalshiClient", lambda: fake)
+    from dashboard import app, data_live
+    data_accounting._transfers.cache_clear()
+    monkeypatch.setattr(app, "_live_payload", lambda: {"cashBalance": 1600.0, "portfolioValue": 0.0})
+    monkeypatch.setattr(data_live, "_kalshi_account", lambda: {"positions": [], "orders": []})
     d = data_accounting.get_accounting_data()
 
     # basis: deposits 1000 + referral 14.99 = 1014.99; net external = 1014.99 - 400 = 614.99
     assert d["netExternalCapital"] == round(1000.0 + data_accounting.REFERRAL_CREDIT - 400.0, 2)
+    data_accounting._transfers.cache_clear()
     # cumulative P&L = account_value - net external = 1600 - 614.99
     assert d["cumulativePnl"] == round(1600.0 - d["netExternalCapital"], 2)
-    # taxable base = settled net (150) + intraday residual
+    # taxable base = everything realized, split into weather and the rest
     tax = d["tax"]
-    assert tax["settledNet"] == 150.0
-    assert tax["realizedNetTaxable"] == round(tax["settledNet"] + tax["intradayRealized"], 2)
+    assert tax["realizedNetTaxable"] == d["totalRealized"]
+    assert tax["realizedNetTaxable"] == round(tax["weatherRealized"] + tax["otherRealized"], 2)
     # FL is explicit zero
     assert tax["stateTax"] == 0.0 and tax["stateName"] == "Florida"

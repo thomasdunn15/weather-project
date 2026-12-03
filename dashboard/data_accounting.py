@@ -7,7 +7,7 @@ Sources (all read-only):
   GET /portfolio/withdrawals   → capital out  ← the term the old reconciliation omitted
   GET /portfolio/balance       → cash + portfolio_value
   GET /portfolio/positions     → open cost basis
-  GET /portfolio/settlements   → realized P&L (per tax year), gross + fees
+  live_trades                  → the weather share of realized P&L
   GET /portfolio/orders        → resting-BUY collateral (cash committed)
 
 The federal tax RATE is NOT applied here: the payload ships the taxable base and
@@ -20,12 +20,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from dashboard.ttl_cache import ttl_cache
 from weather_markets.kalshi_api import KalshiClient
 
 # One-time friend-referral promo credit Kalshi posted outside trading (verified in
 # the 2026-06-21 account audit). It is NOT an ACH/debit deposit, and Kalshi exposes
 # no promo/credit endpoint, so it is a documented constant — the ONLY non-live
-# figure in this module. Mirrors dashboard.data_live.KALSHI_NON_TRADE_CREDITS.
+# figure in this module.
 REFERRAL_CREDIT = 14.99
 
 
@@ -83,12 +84,20 @@ def fetch_transfers(client: KalshiClient) -> dict:
     }
 
 
-def _open_order_margin(client: KalshiClient) -> float:
+@ttl_cache(300)
+def _transfers() -> dict:
+    client = KalshiClient()
+    try:
+        return fetch_transfers(client)
+    finally:
+        client.close()
+
+
+def _open_order_margin(orders: list[dict]) -> float:
     """Cash committed to resting BUY orders = remaining_count × limit price.
     Sell orders reserve a held position, not cash, so they are excluded. Kalshi's
     `balance` includes this committed cash (the reconciliation ties out with it),
     so it must be subtracted to get truly-free withdrawable cash."""
-    orders = client.get_orders(status="resting", limit=200).get("orders", [])
     margin = 0.0
     for o in orders:
         if (o.get("action") or "").lower() != "buy":
@@ -106,63 +115,50 @@ def get_accounting_data() -> dict:
     """Build the /api/accounting payload from live Kalshi. Raises on API failure
     (the UI shows a load error, like the backtest tab)."""
     tax_year = datetime.now(timezone.utc).year
-    client = KalshiClient()
-    try:
-        transfers = fetch_transfers(client)
-        dep_total = transfers["deposits_total"]
-        wd_total = transfers["withdrawals_total"]
+    transfers = _transfers()
+    dep_total = transfers["deposits_total"]
+    wd_total = transfers["withdrawals_total"]
 
-        bal = client.get_balance()
-        cash = _f(bal.get("balance_dollars")) or _f(bal.get("balance")) / 100.0
-        pv = _f(bal.get("portfolio_value")) / 100.0
-        account_value = round(cash + pv, 2)
+    # the same snapshot and prices as the Live page, so the two always agree
+    from dashboard.app import _live_payload
+    from dashboard.data_live import _kalshi_account
+    live, acct = _live_payload(), _kalshi_account()
+    if live["cashBalance"] is None:
+        raise RuntimeError("Kalshi is not answering")
+    cash, pv = live["cashBalance"], live["portfolioValue"]
+    account_value = round(cash + pv, 2)
 
-        # Open cost basis from positions; unrealized = Kalshi's authoritative
-        # portfolio_value (its mark of all open positions) minus that basis.
-        positions = client.get_positions().get("market_positions", [])
-        open_cost = 0.0
-        for p in positions:
-            if int(round(_f(p.get("position_fp")))) != 0:
-                open_cost += _f(p.get("total_traded_dollars"))
-        open_cost = round(open_cost, 2)
-        open_unreal = round(pv - open_cost, 2)
+    # Open cost basis; unrealized = what the positions sell for now minus that.
+    positions = acct["positions"]
+    open_cost = 0.0
+    for p in positions:
+        if abs(_f(p.get("position_fp"))) > 1e-9:
+            open_cost += _f(p.get("market_exposure_dollars")) + _f(p.get("fees_paid_dollars"))
+    open_cost = round(open_cost, 2)
+    open_unreal = round(pv - open_cost, 2)
 
-        # Settlements → realized P&L, split by tax year, gross vs fees.
-        setts = _paginate(client, "/portfolio/settlements", "settlements")
-        alltime_net = 0.0
-        ytd_gross = ytd_fees = ytd_net = 0.0
-        n_ytd = 0
-        for s in setts:
-            rev = _f(s.get("revenue")) / 100.0
-            cost = _f(s.get("yes_total_cost_dollars")) + _f(s.get("no_total_cost_dollars"))
-            fee = _f(s.get("fee_cost"))
-            alltime_net += rev - cost - fee
-            if (s.get("settled_time") or "")[:4] == str(tax_year):
-                ytd_gross += rev - cost
-                ytd_fees += fee
-                ytd_net += rev - cost - fee
-                n_ytd += 1
+    # Corrected reconciliation identity (same one the live hero must use):
+    #   account_value = (deposits + credit) − withdrawals + net_pnl
+    basis_in = round(dep_total + REFERRAL_CREDIT, 2)          # capital in (non-trading)
+    net_external = round(basis_in - wd_total, 2)              # in − withdrawals
+    cumulative_pnl = round(account_value - net_external, 2)   # realized + unrealized
+    total_realized = round(cumulative_pnl - open_unreal, 2)
 
-        # Corrected reconciliation identity (same one the live hero must use):
-        #   account_value = (deposits + credit) − withdrawals + net_pnl
-        basis_in = round(dep_total + REFERRAL_CREDIT, 2)          # capital in (non-trading)
-        net_external = round(basis_in - wd_total, 2)              # in − withdrawals
-        cumulative_pnl = round(account_value - net_external, 2)   # realized + unrealized
-        total_realized = round(cumulative_pnl - open_unreal, 2)
+    # Weather is the bot's own ledger; the rest of the account (sports and
+    # anything else traded by hand) is the difference. Kalshi's settlement
+    # feed keeps only a few weeks, so it can not be summed for either.
+    from weather_markets.db import get_connection
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT COALESCE(SUM(realized_pnl_cents), 0) FROM live_trades "
+                    "WHERE settlement IS NOT NULL")
+        weather_realized = round(float(cur.fetchone()[0]) / 100.0, 2)
 
-        # Intraday round-trips: realized cash NOT in the settlements feed (Kalshi's
-        # fills are capped/mis-signed, so this is derived as the exact plug). Every
-        # deposit + settlement on this account is in the current tax year, so this
-        # realized cash is current-year too.
-        intraday_realized = round(total_realized - alltime_net, 2)
+    # Every deposit and trade on this account is in the current tax year, so
+    # all realized profit is this year's. Open positions and withdrawals are
+    # not taxable events.
+    realized_net_taxable = total_realized
 
-        # Taxable base = ALL realized net gains for the year (settled + intraday),
-        # net of fees. Open positions + withdrawals are NOT taxable events.
-        realized_net_taxable = round(ytd_net + intraday_realized, 2)
-
-        margin = _open_order_margin(client)
-    finally:
-        client.close()
+    margin = _open_order_margin(acct["orders"])
 
     return {
         "asOf": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -185,11 +181,8 @@ def get_accounting_data() -> dict:
         # tax view — base only; the UI applies a user-adjustable federal rate
         "tax": {
             "year": tax_year,
-            "settledGross": round(ytd_gross, 2),
-            "settledFees": round(ytd_fees, 2),
-            "settledNet": round(ytd_net, 2),
-            "nSettled": n_ytd,
-            "intradayRealized": intraday_realized,
+            "weatherRealized": weather_realized,
+            "otherRealized": round(total_realized - weather_realized, 2),
             "realizedNetTaxable": realized_net_taxable,
             "stateName": "Florida",
             "stateRate": 0.0,

@@ -37,23 +37,23 @@ from weather_markets.kalshi_api import KalshiClient
 log = logging.getLogger("dashboard.kalshi_ws")
 
 
-def _cents(dollar_str) -> Optional[int]:
+def _cents(dollar_str) -> Optional[float]:
     """Kalshi WS prices are dollar fixed-point strings ('0.0200' = 2¢)."""
     if dollar_str is None:
         return None
     try:
-        return int(round(float(dollar_str) * 100))
+        return round(float(dollar_str) * 100, 2)
     except (TypeError, ValueError):
         return None
 
 
 class KalshiLiveService:
-    REFRESH_SUBS_EVERY = 15.0   # seconds between held-ticker subscription refresh
+    REFRESH_SUBS_EVERY = 3.0   # seconds between held-ticker subscription refresh
 
     def __init__(self) -> None:
         self._client: Optional[KalshiClient] = None
         self._lock = threading.Lock()
-        self.marks: dict[str, tuple[int, int, float]] = {}   # ticker -> (yes_bid¢, yes_ask¢, ts)
+        self.marks: dict[str, tuple[float, float, float]] = {}   # ticker -> (yes_bid¢, yes_ask¢, ts)
         self.connected = False
         self.last_msg_ts = 0.0
         self.started_at = time.time()
@@ -64,7 +64,8 @@ class KalshiLiveService:
     # ---- public read API (called from the sync /api/live path) -------------
     def snapshot(self) -> dict:
         with self._lock:
-            marks = dict(self.marks)
+            # after a drop these stop moving, so they are no longer live prices
+            marks = dict(self.marks) if self.connected else {}
             last = self.last_msg_ts
             connected = self.connected
         return {
@@ -90,7 +91,10 @@ class KalshiLiveService:
                 out = {r[0] for r in cur.fetchall()}
         except Exception as e:  # pragma: no cover - best effort
             log.debug("held_tickers query failed: %s", e)
-        return out
+        # Plus anything bought by hand: the last account read knows about those.
+        from dashboard.data_live import _KALSHI_GOOD
+        return out | {p["ticker"] for p in list(_KALSHI_GOOD.get("positions") or [])
+                      if float(p.get("position_fp") or 0)}
 
     def _ws_url(self) -> str:
         return (self._client.api_base
@@ -152,7 +156,12 @@ class KalshiLiveService:
             with self._lock:
                 self.connected = True
                 self.last_msg_ts = time.time()
+                self.marks.clear()
             self._subscribed = set()
+            # Pushed the moment a trade of ours fills, so balances refetch at once.
+            self._next_id += 1
+            await ws.send(json.dumps({"id": self._next_id, "cmd": "subscribe",
+                                      "params": {"channels": ["fill", "market_positions"]}}))
             held = await loop.run_in_executor(None, self._held_tickers)
             await self._subscribe_ticker(ws, held)
             self._subscribed = set(held)
@@ -183,6 +192,10 @@ class KalshiLiveService:
         now = time.time()
         with self._lock:
             self.last_msg_ts = now
+        if m.get("type") in ("fill", "market_position"):
+            from dashboard.data_live import _KALSHI_PACE, _kalshi_account
+            _KALSHI_PACE["lists_at"] = 0.0
+            _kalshi_account.cache_clear()
         if m.get("type") == "ticker":
             msg = m.get("msg", {})
             tk = msg.get("market_ticker")

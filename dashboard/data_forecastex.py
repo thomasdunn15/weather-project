@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -234,15 +235,25 @@ MAX_BOOK_AGE_S = 180
 RH_FEE_CENTS = RH_COMMISSION_CENTS + RH_EXCHANGE_FEE_CENTS
 
 
+_BOOK_CACHE: dict = {}
+
+
 def _live_book(conn, station: str, target_date) -> dict:
     """Robinhood's book right now; the last stored one if the page fails.
 
     The stored one carries its own (older) timestamp, so live_limit() rejects it.
     """
+    # Picks and taken positions both read this; 10s so one page load prices every
+    # card off the same book.
+    hit = _BOOK_CACHE.get((station, target_date))
+    if hit and time.monotonic() - hit[0] < 10:
+        return hit[1]
     try:
         import ingest_robinhood_book as rh
         quotes, as_of = rh.fetch_quotes(station, target_date, timeout=5)
-        return {s: (*rh.book_prices(q), as_of) for s, q in quotes.items()}
+        book = {s: (*rh.book_prices(q), as_of) for s, q in quotes.items()}
+        _BOOK_CACHE[(station, target_date)] = (time.monotonic(), book)
+        return book
     except Exception as e:
         print(f"robinhood live book {station}: {type(e).__name__}: {e}")
         return _latest_book(conn, station, target_date)
@@ -355,7 +366,7 @@ def delete_entry(conn, entry_id: int) -> dict:
     """Undo a mis-click. Today only — an old entry is a record, not a draft."""
     with conn.cursor() as cur:
         cur.execute("DELETE FROM rh_entries WHERE id=%s AND target_date=%s RETURNING id",
-                    (entry_id, datetime.now(timezone.utc).date()))
+                    (entry_id, _local_day()))
         r = cur.fetchone()
     conn.commit()
     return {"ok": r is not None, "id": entry_id}
@@ -392,7 +403,7 @@ def save_fill(conn, entry_id: int, payload: dict) -> dict:
     with conn.cursor() as cur:
         cur.execute("""UPDATE rh_entries SET fill_contracts=%s, fill_avg_cents=%s
                        WHERE id=%s AND target_date=%s RETURNING id""",
-                    (n, avg, entry_id, datetime.now(timezone.utc).date()))
+                    (n, avg, entry_id, _local_day()))
         r = cur.fetchone()
     conn.commit()
     if r is None:
@@ -404,6 +415,12 @@ def position_usd(n: int, price: float, mark: int | None) -> tuple[float, float |
     """(cost, mark P&L), both including Robinhood's fee for buying."""
     cost = round(n * (price + RH_FEE_CENTS) / 100.0, 2)
     return cost, None if mark is None else round(n * mark / 100.0 - cost, 2)
+
+
+def _local_day():
+    """Today on the US east coast; the UTC date rolls over at 7pm there."""
+    from dashboard.data_live import _et
+    return _et().date()
 
 
 def _entries(conn, today) -> list[dict]:
@@ -419,13 +436,21 @@ def _entries(conn, today) -> list[dict]:
         rows = cur.fetchall()
     if not rows:
         return []
-    latest = {}
+    latest, book = {}, {}
     for st in {r[2] for r in rows}:
         latest.update(_latest_prices(conn, st, today))
+        book.update(_live_book(conn, st, today))
     out = []
     for (eid, at, st, tk, side, strike, n, lim, mkt, pm, edge, mu, sg, prov, fn, favg) in rows:
         cur_px, cur_at = latest.get(tk, (None, None))
         cur_entry = None if cur_px is None else (cur_px if side == "yes" else 100 - cur_px)
+        # What it could be sold for now; the last trade only if there is no bid.
+        q = book.get(tk)
+        src = "trade"
+        if q and q[4] is not None and (datetime.now(timezone.utc) - q[4]).total_seconds() < 900:
+            bid = q[0] if side == "yes" else q[2]
+            if bid is not None:
+                cur_entry, cur_at, src = bid, q[4], "bid"
         # Real fill once typed in, the recommendation until then.
         qty, price = (n, lim) if fn is None else (fn, favg or 0)
         cost, mark = position_usd(qty, price, cur_entry)
@@ -440,7 +465,7 @@ def _entries(conn, today) -> list[dict]:
             "costUsd": cost,
             "currentPx": cur_px, "currentEntry": cur_entry,
             "currentAt": cur_at.isoformat() if cur_at else None,
-            "markUsd": mark,
+            "markUsd": mark, "markSource": src,
         })
     return out
 
@@ -631,13 +656,13 @@ def _trading(conn, capacity: list[dict], with_entries: bool = True) -> dict:
             })
         cities.append(row)
 
-    taken = {(e["ticker"], e["side"]) for e in _entries(conn, today)} if with_entries else set()
+    taken = {(e["ticker"], e["side"]) for e in _entries(conn, _local_day())} if with_entries else set()
     for row in cities:
         for p in row["picks"]:
             p["taken"] = (p["ticker"], p["side"]) in taken
 
     return {"available": True, "date": today.isoformat(),
-            "entries": _entries(conn, today) if with_entries else [],
+            "entries": _entries(conn, _local_day()) if with_entries else [],
             "bankroll": ROBINHOOD_BANKROLL, "maxContracts": MAX_CONTRACTS_PER_DAY,
             "feeCents": RH_FEE_CENTS, "cities": cities,
             # From the Robinhood event page, 2026-08-31.

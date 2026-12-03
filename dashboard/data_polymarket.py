@@ -10,7 +10,10 @@ import importlib.util
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
+from dashboard.jobs import cron_times, decision_utc
+from dashboard.pm_fills import true_fill
 from weather_markets.db import get_connection
 from weather_markets.evaluation import contract_resolved_yes, kalshi_equivalent_bracket
 
@@ -31,20 +34,11 @@ _PAPER = _load_script("paper_trade_polymarket")
 CITY_NAMES = {"KMIA": "Miami", "KNYC": "NYC", "KLAX": "Los Angeles",
               "KSFO": "San Francisco", "KMDW": "Chicago (MDW)"}
 
-# Polymarket account funding. Kept here rather than in account_equity_snapshots,
-# which tracks the KALSHI account only (its referral_credit_dollars is Kalshi's
-# $14.99, nothing to do with this).
-#
-# Why it is on screen at all: realized P&L is the trading result, but a promo
-# credit absorbs part of a loss, so the two answer different questions. On
-# 2026-08-25 realized read -$49.13 while the operator's own cash was down ~$40,
-# and the $10 credit was the whole difference. Showing only realized invites
-# exactly that confusion.
-DEPOSIT_CENTS = 100_000          # operator's own cash
-PROMO_CREDIT_CENTS = 1_000       # 2026-08-25: $10 free from Polymarket
-
 # Day-matched replay 2026-06-30..08-11, PM-native brackets @0.25, 1 contract —
 # static context row so the forward numbers are read against their prior.
+# Cents per contract at p(1-p)=1. Every fill since 2026-11-30 was charged about 7.
+PM_FEE = 7.0
+
 REPLAY_REF = [
     {"city": "Miami", "n": 40, "win": 85, "cents_per_trade": 32.0},
     {"city": "Los Angeles", "n": 43, "win": 74, "cents_per_trade": 28.1},
@@ -61,35 +55,22 @@ def _probe(conn) -> dict:
         cum = float(cur.fetchone()[0])
         cur.execute("""
             SELECT placed_at, target_date, ticker, intent, count, limit_price_cents,
-                   fill_count, fill_avg_price_cents, settlement, realized_pnl_cents
+                   fill_count, fill_avg_price_cents, settlement, realized_pnl_cents, pm_order_id
             FROM pm_live_trades ORDER BY placed_at DESC LIMIT 20""")
-        trades = [{
-            "placed_at": r[0].isoformat(), "target_date": r[1].isoformat(),
-            "ticker": r[2], "side": "YES" if r[3] == "ORDER_INTENT_BUY_LONG" else "NO",
-            "count": float(r[4]), "limit_cents": r[5], "fill_count": float(r[6]),
-            "fill_avg_cents": float(r[7]) if r[7] is not None else None,
-            "settlement": r[8], "realized_cents": float(r[9]) if r[9] is not None else None,
-        } for r in cur.fetchall()]
-    # Out-of-pocket = where the operator's OWN cash stands: venue balance minus
-    # their own deposits. The promo credit is $10 of someone else's money that
-    # sits in the balance whether the book wins or loses, so it is a flat add.
-    #
-    # An earlier min(PROMO, max(0, -cum)) capped the credit's benefit at the
-    # size of the losses, which is right only while the book is underwater and
-    # silently understated the account by $10 once it turned positive. The
-    # operator's own read confirms the flat form: at cum = -$49.13 they said
-    # "I am only down 40 dollars", and -49.13 + 10.00 = -39.13.
-    credit_used = float(PROMO_CREDIT_CENTS)
+        trades = []
+        for r in cur.fetchall():
+            filled, avg, sure = true_fill(r[10], r[6], r[7], r[8], r[1], datetime.now(ZoneInfo("America/New_York")).date())
+            trades.append({
+                "placed_at": r[0].isoformat(), "target_date": r[1].isoformat(),
+                "ticker": r[2], "side": "YES" if r[3] == "ORDER_INTENT_BUY_LONG" else "NO",
+                "count": float(r[4]), "limit_cents": r[5], "fill_count": filled,
+                "fill_avg_cents": avg, "confirmed": sure,
+                "settlement": r[8], "realized_cents": float(r[9]) if r[9] is not None else None,
+            })
     return {
         "halted": halted,
         "halt_text": _LIVE.HALT_FILE.read_text().strip() if halted else None,
         "cumulative_realized_cents": cum,
-        "funding": {
-            "deposit_cents": DEPOSIT_CENTS,
-            "promo_credit_cents": PROMO_CREDIT_CENTS,
-            "credit_used_cents": credit_used,
-            "out_of_pocket_cents": cum + credit_used,
-        },
         "trades": trades,
         "rails": {
             "contracts_per_signal": _LIVE.CONTRACTS_PER_SIGNAL,
@@ -102,7 +83,7 @@ def _probe(conn) -> dict:
 
 
 def _paper(conn) -> list[dict]:
-    cut = date.today() - timedelta(days=14)
+    cut = datetime.now(ZoneInfo("America/New_York")).date() - timedelta(days=14)
     out = []
     for station, ms in _PAPER.STATIONS.items():
         with conn.cursor() as cur:
@@ -130,7 +111,7 @@ def _paper(conn) -> list[dict]:
                                         kalshi_equivalent_bracket("polymarket", bt, sl, sh))
             won = yes if buy_yes else not yes
             p = entry / 100.0
-            net += ((100 - entry) if won else -entry) - 6.0 * p * (1 - p)
+            net += ((100 - entry) if won else -entry) - PM_FEE * p * (1 - p)
             settled += 1
             wins += won
         out.append({
@@ -145,6 +126,8 @@ def get_polymarket_data() -> dict:
     conn = get_connection()
     try:
         return {
+            "decision_utc": decision_utc("live_trade_polymarket.py --live", "14:51"),
+            "results_utc": cron_times("reconcile_pm_trades.py --apply"),
             "generated_at": datetime.now(tz=timezone.utc).isoformat(),
             "probe": _probe(conn),
             "paper": _paper(conn),

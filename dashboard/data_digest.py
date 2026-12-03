@@ -7,7 +7,7 @@ free, instant, and safe under the box's no-swap/OOM constraints.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import markdown
@@ -24,7 +24,8 @@ def get_digest_data() -> dict:
     return {
         "exists": True,
         "file": latest.name,
-        "generatedAt": datetime.fromtimestamp(latest.stat().st_mtime, tz=timezone.utc).isoformat(timespec="seconds"),
+        "date": latest.name[:10],      # the file's own date; its mtime changes on a checkout
+        "ageDays": (datetime.now(timezone.utc).date() - date.fromisoformat(latest.name[:10])).days,
         "asOf": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "html": markdown.markdown(text, extensions=["tables"]),
     }
